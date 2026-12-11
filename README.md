@@ -111,5 +111,6 @@ here.
 
 ## Licence
 
-No licence has been chosen yet. DOSBox-X and its Python agent client are GPL-2.0; dbxxtender imports
-that client from the DOSBox-X tree rather than copying it.
+MIT, see [LICENSE](LICENSE). This covers dbxxtender's own code only. DOSBox-X and its Python agent
+client (`client/python/dosbox_agent` in the DOSBox-X tree) are GPL-2.0; dbxxtender imports that client
+from a DOSBox-X checkout at run time and never copies it into this repository.
