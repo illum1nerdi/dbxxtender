@@ -1,6 +1,7 @@
 """dbxxtender command line.
 
     python3 -m dbxxtender gdb --dosbox-tree .dosbox-x --dir ./runtime --program GAME.EXE [--port 1234]
+    python3 -m dbxxtender mcp --dosbox-tree .dosbox-x            (MCP server on stdio)
     python3 -m dbxxtender diff A.dbxsnap B.sav [--layout fields.txt --base 0x123456] [--json]
 
 Starts DOSBox-X headless, starts the program stopped at its entry point, and serves the GDB
@@ -38,6 +39,13 @@ def cmd_gdb(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mcp(args: argparse.Namespace) -> int:
+    from .mcp_server import DosDebugServer  # noqa: PLC0415
+
+    DosDebugServer(Path(args.dosbox_tree).resolve()).serve()
+    return 0
+
+
 def cmd_diff(args: argparse.Namespace) -> int:
     a, b = snapshot.load(args.a), snapshot.load(args.b)
     layout = snapshot.load_layout(args.layout) if args.layout else None
@@ -67,6 +75,10 @@ def main(argv: list[str] | None = None) -> int:
     gdb.add_argument("--cycles", default="max", help="DOSBox-X cycles setting (default max)")
     gdb.add_argument("--memsize", type=int, default=16, help="guest RAM in MB (default 16)")
     gdb.set_defaults(func=cmd_gdb)
+
+    mcp = sub.add_parser("mcp", help="serve MCP tools on stdin/stdout for Claude Code and other agents")
+    mcp.add_argument("--dosbox-tree", required=True, help="DOSBox-X source tree with src/dosbox-x built")
+    mcp.set_defaults(func=cmd_mcp)
 
     dif = sub.add_parser("diff", help="diff two snapshots (.dbxsnap or DOSBox-X .sav)")
     dif.add_argument("a")

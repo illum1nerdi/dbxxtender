@@ -23,7 +23,7 @@ it; it drives a stock upstream build. What it adds:
 | --- | --- | --- |
 | Headless build script + smoke test, run in CI | Proves a stock build can be driven end to end by a script | done |
 | GDB remote-protocol adapter | Lets Ghidra's debugger (or `gdb`) attach to a running DOS program, including 32-bit protected-mode code (DOS4GW and similar) | done (tested with gdb; Ghidra not yet tested) |
-| MCP server | Lets Claude Code and other agents call the debugger as tools | planned |
+| MCP server | Lets Claude Code and other agents call the debugger as tools | done |
 | State tooling | RAM snapshots (live, from gdb, or from DOSBox-X `.sav` files) and layout-aware diffs | done; framebuffer capture planned |
 | Symbols and traces | Load Ghidra symbol exports; filtered, structured instruction traces | planned |
 
@@ -145,7 +145,32 @@ Types are `u8`, `s8`, `u16`, `s16`, `u32`, `s32`, `f32` and `bytes:N`; a count m
 then reports `health @0x1a2b40: 100 (0x0064) -> 87 (0x0057)`, and lists only the changed bytes that
 no field covers as raw ranges. From Python: `dbxxtender.snapshot.take()`, `load()` and `diff()`.
 
-### 5. Drive DOSBox-X from your own script
+### 5. Let an AI agent debug through MCP
+
+`python3 -m dbxxtender mcp --dosbox-tree .dosbox-x` serves MCP tools on stdin/stdout (standard
+library only, no extra packages). To add it to Claude Code:
+
+```sh
+claude mcp add dbxxtender -- python3 -m dbxxtender mcp --dosbox-tree /abs/path/.dosbox-x
+```
+
+(run from the repo folder, or set `PYTHONPATH` to it). One program runs at a time:
+
+| Tool | What it does |
+| --- | --- |
+| `dos_start` | Start a program (`dir`, `program`, optional `arguments`, `memsize_mb`, `pm_cs_base`) in a fresh headless DOSBox-X, stopped at its first instruction |
+| `dos_registers` | CPU registers as integers, plus `pc_linear` and `cpu_mode` |
+| `dos_read_memory` / `dos_write_memory` | Linear (or physical) memory as hex, up to 64 KB per read |
+| `dos_step` | Execute `count` instructions |
+| `dos_run` | Continue until a breakpoint, watchpoint or exit; pause after `timeout_ms` |
+| `dos_break` / `dos_watch` / `dos_breakpoints` / `dos_delete_breakpoint` | Execution breakpoints and value-change watchpoints by linear address |
+| `dos_snapshot` / `dos_diff` | Save RAM and registers; diff two snapshots or `.sav` files with an optional layout |
+| `dos_stop` | End the program and DOSBox-X |
+
+Addresses accept integers or hex strings. Errors come back as tool errors with the reason, so the
+agent can correct itself.
+
+### 6. Drive DOSBox-X from your own script
 
 Scripts can also talk to the agent directly. `dbxxtender/launcher.py` starts DOSBox-X headless and
 returns the agent client that ships in the DOSBox-X tree (`.dosbox-x/client/python/dosbox_agent`):
@@ -171,7 +196,8 @@ Every change comes with a test that runs headless with no person watching.
 smoke test and the GDB adapter test on every push and pull request. The GDB test assembles
 `tests/programs/pm32.asm`, a small program that switches to 32-bit flat protected mode by itself,
 and drives it with real gdb: breakpoint, memory reads, `monitor snapshot`, `stepi`, a hardware
-watchpoint, Ctrl-C. The snapshot test diffs two snapshots one loop iteration apart against a layout,
+watchpoint, Ctrl-C. The MCP test speaks the protocol over stdio and runs every
+tool against the same program. The snapshot test diffs two snapshots one loop iteration apart against a layout,
 and parses a synthetic DOSBox-X `.sav`.
 
 ## Game data
