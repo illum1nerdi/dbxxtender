@@ -30,6 +30,12 @@ if (-not (Test-Path (Join-Path $Dest ".git"))) {
     if ($LASTEXITCODE -ne 0) { throw "git clone failed" }
 }
 
+# The pinned tag's vs/config.h targets Windows XP (_WIN32_WINNT 0x0501) unless told otherwise, and
+# the agent's named-pipe transport calls CancelIoEx, which needs Vista or later. config.h only sets
+# the macros when they are undefined, so raise them for this build through the compiler's CL
+# environment variable instead of patching the DOSBox-X tree.
+$env:CL = "/D_WIN32_WINNT=0x0601 /DWINVER=0x0601 $env:CL".Trim()
+
 $msbuild = Find-MSBuild
 Push-Location $Dest
 try {
