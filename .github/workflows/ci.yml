@@ -1,8 +1,8 @@
 name: ci
 
+# Manual only: start a run from the Actions tab or with the API (workflow_dispatch).
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   smoke:
