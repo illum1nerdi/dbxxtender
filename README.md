@@ -22,7 +22,7 @@ it; it drives a stock upstream build. What it adds:
 | Piece | What it is for | Status |
 | --- | --- | --- |
 | Headless build script + smoke test, run in CI | Proves a stock build can be driven end to end by a script | done |
-| GDB remote-protocol adapter | Lets Ghidra's debugger (or `gdb`) attach to a running DOS program, including 32-bit protected-mode code (DOS4GW and similar) | next |
+| GDB remote-protocol adapter | Lets Ghidra's debugger (or `gdb`) attach to a running DOS program, including 32-bit protected-mode code (DOS4GW and similar) | done (tested with gdb; Ghidra not yet tested) |
 | MCP server | Lets Claude Code and other agents call the debugger as tools | planned |
 | State tooling | Save states, whole-RAM dumps, framebuffer from save states, layout-aware snapshot diffs | planned |
 | Symbols and traces | Load Ghidra symbol exports; filtered, structured instruction traces | planned |
@@ -49,7 +49,7 @@ The design and its reasoning are in the
   ```
 
 - **Python 3.10+** (standard library only).
-- **nasm**, to assemble the test programs.
+- **nasm**, to assemble the test programs, and **gdb** for the adapter test.
 - About 1 GB of disk for the DOSBox-X build, and around 12 minutes to compile it on 4 cores.
 
 ## Usage
@@ -75,33 +75,67 @@ register, sets a breakpoint, runs to it, reads a counter out of guest memory and
 Each check prints `PASS` or `FAIL`; the script exits non-zero if any failed and then prints the tail
 of DOSBox-X's log.
 
-### 3. Drive DOSBox-X from your own script
+### 3. Debug a DOS program with gdb or Ghidra
 
-Until the adapter and MCP server land, scripts talk to the agent directly with the Python client that
-ships in the DOSBox-X tree (`.dosbox-x/client/python/dosbox_agent`). `tests/smoke/smoke.py` is a
-complete, working example. The essentials:
+```sh
+python3 -m dbxxtender gdb --dosbox-tree .dosbox-x --dir ./runtime --program GAME.EXE --port 1234
+```
 
-1. Write an agent config file (`transport=unix_socket`, an absolute `endpoint` socket path, the
-   `dosbox_executable`, and `dosbox_workdir`, the folder mounted as `C:` that holds your program).
-2. Start DOSBox-X headless:
+This starts DOSBox-X headless, starts `GAME.EXE` from `./runtime` (mounted as `C:`) stopped at its
+first instruction, and serves the GDB remote protocol on `127.0.0.1:1234` until the debugger kills
+or detaches. Then, in gdb:
 
-   ```sh
-   SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
-     .dosbox-x/src/dosbox-x -conf headless.conf --agent-config agent.env -nopromptquit < /dev/null
-   ```
+```
+(gdb) target remote 127.0.0.1:1234
+(gdb) break *0x00012345
+(gdb) continue
+(gdb) x/8i $pc
+(gdb) watch *(int *)0x00034560
+```
 
-   where `headless.conf` contains `[dosbox]` / `debugger headless=true`.
-3. Connect with `AgentClient.from_config("agent.env")` and call `start`, `step`, `get_registers`,
-   `read_memory`, `create_execution_breakpoint`, `continue_`, `wait` and `stop`.
+In Ghidra, use the Debugger's GDB connector with a remote target at the same address, i386
+(32-bit) architecture. This route has not been tested with Ghidra yet.
 
-Notes on the agent: register values come back as hex strings with 32-bit names (`ecx`, not `cx`);
-the target must be an 8.3 DOS file name inside the `C:` folder; one session runs per DOSBox-X process.
+How the adapter presents the guest:
+
+| Topic | Behaviour |
+| --- | --- |
+| Architecture | 32-bit i386 (`target.xml` with the core registers; x87 registers read as unavailable) |
+| Addresses | All memory addresses are **linear**. `eip` is reported as a linear address: CS*16 + IP in real and V86 mode, `--pm-cs-base` + EIP in protected mode (default 0, right for flat-model programs such as DOS/4GW ones) |
+| Breakpoints | `break *addr` becomes an agent execution breakpoint at CS:offset for the current CS |
+| Watchpoints | `watch` (write) works: one agent memory-change breakpoint per byte. It fires when a byte's value changes, so writing the same value is not reported. `rwatch`/`awatch` are not supported |
+| Stepping | `stepi` steps one instruction; Ctrl-C interrupts a running program |
+| Registers | Read only. The agent cannot write registers, so `set $eax = ...` and `jump` fail |
+| CPU core | The launcher sets `core=normal`: the dynamic core runs whole blocks, so steps and breakpoints would skip instructions in protected mode |
+
+`-v` logs every protocol packet.
+
+### 4. Drive DOSBox-X from your own script
+
+Scripts can also talk to the agent directly. `dbxxtender/launcher.py` starts DOSBox-X headless and
+returns the agent client that ships in the DOSBox-X tree (`.dosbox-x/client/python/dosbox_agent`):
+
+```python
+from dbxxtender.launcher import HeadlessDosbox
+
+with HeadlessDosbox(".dosbox-x", "./runtime") as box:
+    session = box.client.start("GAME.EXE")
+    regs = box.client.get_registers(session.id)
+    data = box.client.read_memory(session.id, box.agent.MemoryAddress.linear(0x12345), 64).data
+```
+
+The client's methods include `start`, `step`, `get_registers`, `read_memory`, `write_memory`,
+`create_execution_breakpoint`, `create_breakpoint` (`memory_change`), `continue_`, `pause`, `wait`
+and `stop`. Register values come back as hex strings with 32-bit names (`ecx`, not `cx`); the
+program must be an 8.3 DOS file name inside the `C:` folder; one session runs per DOSBox-X process.
 
 ## Tests and CI
 
 Every change comes with a test that runs headless with no person watching.
 `.github/workflows/ci.yml` builds the pinned DOSBox-X release (cached between runs) and runs the
-smoke test on every push and pull request.
+smoke test and the GDB adapter test on every push and pull request. The GDB test assembles
+`tests/programs/pm32.asm`, a small program that switches to 32-bit flat protected mode by itself,
+and drives it with real gdb: breakpoint, memory reads, `stepi`, a hardware watchpoint, Ctrl-C.
 
 ## Game data
 
