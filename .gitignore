@@ -1,0 +1,8 @@
+.dosbox-x/
+__pycache__/
+*.pyc
+# never commit game data or captures
+*.sav
+*.exe
+*.EXE
+LOGCPU.TXT
