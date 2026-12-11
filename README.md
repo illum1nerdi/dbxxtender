@@ -209,8 +209,8 @@ program must be an 8.3 DOS file name inside the `C:` folder; one session runs pe
 ## Tests and CI
 
 Every change comes with a test that runs headless with no person watching.
-`.github/workflows/ci.yml` (started by hand from the Actions tab) builds the pinned DOSBox-X release (cached between runs) and runs the
-smoke, GDB adapter, snapshot and MCP tests on both Ubuntu and
+`.github/workflows/ci.yml` builds the pinned DOSBox-X release (cached between runs) and runs the
+smoke, GDB adapter, snapshot and MCP tests on every push to main and every pull request, on both Ubuntu and
 Windows. The GDB test assembles
 `tests/programs/pm32.asm`, a small program that switches to 32-bit flat protected mode by itself,
 and drives it with real gdb: breakpoint, memory reads, `monitor snapshot`, `stepi`, a hardware

@@ -1,7 +1,9 @@
 name: ci
 
-# Manual only: start a run from the Actions tab or with the API (workflow_dispatch).
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 jobs:
