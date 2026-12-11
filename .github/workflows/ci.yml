@@ -1,0 +1,35 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    env:
+      DOSBOX_REF: dosbox-x-v2026.12.01-ai
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            build-essential autoconf automake libtool pkg-config nasm \
+            libsdl2-dev libsdl2-net-dev libpng-dev zlib1g-dev libpcap-dev \
+            libfreetype-dev libasound2-dev libxkbfile-dev libxrandr-dev libslirp-dev
+
+      - name: Cache DOSBox-X build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: .dosbox-x
+          key: dosbox-x-${{ runner.os }}-${{ env.DOSBOX_REF }}-${{ hashFiles('scripts/build_dosbox.sh') }}
+
+      - name: Build stock DOSBox-X with the RPC agent
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/build_dosbox.sh .dosbox-x "$DOSBOX_REF"
+
+      - name: Headless smoke test
+        run: tests/smoke/run.sh .dosbox-x

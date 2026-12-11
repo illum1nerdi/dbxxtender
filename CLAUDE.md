@@ -1,0 +1,17 @@
+# dbxxtender — rules for every session
+
+Tooling that drives a **stock** DOSBox-X `-ai` release build (JSON-RPC debugger agent over a Unix
+socket, headless debugger) for AI agents and Ghidra. Not a fork: never vendor or patch DOSBox-X here.
+Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `main-ai`.
+
+- **Every change needs a reproducible test that runs with no person watching** and is wired into
+  `.github/workflows/ci.yml`. Test programs are assembled from source in `tests/` (nasm), never game
+  binaries.
+- **Never commit original game data** (CyberMage, Stonekeep or any other): no executables, assets,
+  save states, memory dumps or traces of them.
+- Build DOSBox-X with `scripts/build_dosbox.sh` (pinned release tag inside). Run it headless:
+  `SDL_VIDEODRIVER=dummy`, stdin from `/dev/null`, conf `[dosbox] debugger headless=true`,
+  `--agent-config <env file>`, `-nopromptquit`.
+- The agent's Python client lives in the DOSBox-X tree (`client/python/dosbox_agent`); import it from
+  there rather than copying it (it is GPL-2.0 like DOSBox-X).
+- Agent register values come back as hex strings and use 32-bit names (`ecx`, not `cx`).
