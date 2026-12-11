@@ -67,4 +67,4 @@ Snapshots, diffs and the MCP server are done (see above).
 | Read and access watchpoints | gdb `rwatch`/`awatch`; memory-change breakpoints only see value changes | not started |
 | Force or warn about the normal core when stepping | With the dynamic core one step runs a whole block in protected mode | not started |
 | Framebuffer and palette capture | Graphics comparison without going through save states | not started |
-| Raise `_WIN32_WINNT` in `vs/config.h` for agent builds | The named-pipe transport calls `CancelIoEx` (Vista+) while the VS config targets XP, so `Agent Debug SDL2` fails to compile; `build_dosbox.ps1` works around it with the `CL` variable | not started |
+| Raise `_WIN32_WINNT` in `vs/config.h` for agent builds | The named-pipe transport calls `CancelIoEx` (Vista+) while the VS config targets XP, so `Agent Debug SDL2` fails to compile; `build_dosbox.ps1` force-includes a declaration of it (raising `_WIN32_WINNT` globally breaks `enet.h`) | not started |

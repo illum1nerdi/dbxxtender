@@ -69,7 +69,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .dosbox-x
-          key: dosbox-x-${{ runner.os }}-${{ env.DOSBOX_REF }}-${{ hashFiles('scripts/build_dosbox.ps1') }}
+          key: dosbox-x-${{ runner.os }}-${{ env.DOSBOX_REF }}-${{ hashFiles('scripts/build_dosbox.ps1', 'scripts/windows/**') }}
 
       - name: Build stock DOSBox-X with the RPC agent
         if: steps.cache.outputs.cache-hit != 'true'
