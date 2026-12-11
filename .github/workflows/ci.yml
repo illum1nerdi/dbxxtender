@@ -36,3 +36,6 @@ jobs:
 
       - name: GDB adapter test (real gdb, 32-bit protected mode)
         run: python3 tests/gdb/test_gdb.py .dosbox-x
+
+      - name: Snapshot and diff test
+        run: python3 tests/snapshot/test_snapshot.py .dosbox-x

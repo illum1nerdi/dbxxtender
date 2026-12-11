@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import select
+import shlex
 import socket
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -108,6 +109,7 @@ class GdbServer:
     memory_address: Any         # dosbox_agent.MemoryAddress
     pm_cs_base: int = 0
     on_kill: Callable[[], None] | None = None
+    memory_size: int = 16 * 1024 * 1024  # bytes of guest RAM, for `monitor snapshot`
     breakpoints: dict[tuple[str, int, int], list[str]] = field(default_factory=dict)
     watch_ids: dict[str, int] = field(default_factory=dict)  # agent bp id -> watched linear address
     no_ack: bool = False
@@ -281,6 +283,31 @@ class GdbServer:
             self.watch_ids.pop(bp_id, None)
         return "OK"
 
+    # ---- monitor commands ------------------------------------------------------------------
+
+    def _console(self, text: str) -> None:
+        self._send("O" + text.encode("latin-1").hex())
+
+    def _monitor(self, command: str) -> str:
+        words = shlex.split(command)
+        if not words or words[0] == "help":
+            self._console("monitor snapshot <path>   save guest RAM and registers to a .dbxsnap file\n")
+            return "OK"
+        if words[0] == "snapshot" and len(words) == 2:
+            from .snapshot import take  # noqa: PLC0415
+
+            try:
+                snap = take(self.client, self.session_id, self.memory_address, self.memory_size,
+                            source=f"gdb monitor snapshot at eip 0x{self._linear_pc(self._registers()):x}")
+                path = snap.save(words[1])
+            except Exception as error:  # noqa: BLE001
+                self._console(f"snapshot failed: {error}\n")
+                return "E01"
+            self._console(f"saved {len(snap.memory)} bytes of RAM to {path}\n")
+            return "OK"
+        self._console(f"unknown monitor command: {command}\n")
+        return "E01"
+
     # ---- request dispatch ----------------------------------------------------------------
 
     def handle(self, packet: str) -> str | None:  # noqa: C901 - flat protocol dispatch
@@ -363,6 +390,8 @@ class GdbServer:
             except Exception as error:  # noqa: BLE001
                 log.debug("%s failed: %s", packet, error)
                 return "E0e"
+        if packet.startswith("qRcmd,"):
+            return self._monitor(bytes.fromhex(packet[6:]).decode("latin-1"))
         if cmd == "k":
             if self.on_kill:
                 self.on_kill()

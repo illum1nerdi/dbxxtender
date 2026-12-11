@@ -1,6 +1,7 @@
 """dbxxtender command line.
 
     python3 -m dbxxtender gdb --dosbox-tree .dosbox-x --dir ./runtime --program GAME.EXE [--port 1234]
+    python3 -m dbxxtender diff A.dbxsnap B.sav [--layout fields.txt --base 0x123456] [--json]
 
 Starts DOSBox-X headless, starts the program stopped at its entry point, and serves the GDB
 remote protocol on 127.0.0.1:<port> until gdb kills or detaches (or Ctrl-C here).
@@ -8,16 +9,19 @@ remote protocol on 127.0.0.1:<port> until gdb kills or detaches (or Ctrl-C here)
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
 from pathlib import Path
 
 from .gdbstub import GdbServer, listen
 from .launcher import HeadlessDosbox
+from . import snapshot
 
 
 def cmd_gdb(args: argparse.Namespace) -> int:
-    with HeadlessDosbox(Path(args.dosbox_tree), Path(args.dir), cycles=args.cycles) as box:
+    with HeadlessDosbox(Path(args.dosbox_tree), Path(args.dir), cycles=args.cycles,
+                        memsize_mb=args.memsize) as box:
         session = box.client.start(args.program, args.arguments)
         server_socket = listen(args.host, args.port)
         port = server_socket.getsockname()[1]
@@ -25,11 +29,24 @@ def cmd_gdb(args: argparse.Namespace) -> int:
         try:
             conn, peer = server_socket.accept()
             logging.getLogger("dbxxtender.gdb").info("gdb connected from %s", peer)
-            stub = GdbServer(box.client, session.id, box.agent.MemoryAddress, pm_cs_base=args.pm_cs_base)
+            stub = GdbServer(box.client, session.id, box.agent.MemoryAddress, pm_cs_base=args.pm_cs_base,
+                             memory_size=args.memsize * 1024 * 1024)
             with conn:
                 stub.serve(conn)
         finally:
             server_socket.close()
+    return 0
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    a, b = snapshot.load(args.a), snapshot.load(args.b)
+    layout = snapshot.load_layout(args.layout) if args.layout else None
+    start, end = 0, None
+    if args.range:
+        first, last = args.range.split(":")
+        start, end = int(first, 0), int(last, 0)
+    result = snapshot.diff(a, b, layout, args.base, start, end)
+    print(json.dumps(result.to_json(), indent=1) if args.json else result.to_text(a, b))
     return 0
 
 
@@ -48,7 +65,17 @@ def main(argv: list[str] | None = None) -> int:
     gdb.add_argument("--pm-cs-base", type=lambda v: int(v, 0), default=0,
                      help="linear base of the protected-mode code segment (default 0, flat model)")
     gdb.add_argument("--cycles", default="max", help="DOSBox-X cycles setting (default max)")
+    gdb.add_argument("--memsize", type=int, default=16, help="guest RAM in MB (default 16)")
     gdb.set_defaults(func=cmd_gdb)
+
+    dif = sub.add_parser("diff", help="diff two snapshots (.dbxsnap or DOSBox-X .sav)")
+    dif.add_argument("a")
+    dif.add_argument("b")
+    dif.add_argument("--layout", help="field layout file: 'name offset type [count]' per line")
+    dif.add_argument("--base", type=lambda v: int(v, 0), default=0, help="address layout offsets are relative to")
+    dif.add_argument("--range", help="only compare START:END (hex or decimal)")
+    dif.add_argument("--json", action="store_true", help="print JSON instead of text")
+    dif.set_defaults(func=cmd_diff)
 
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,

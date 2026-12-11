@@ -7,8 +7,10 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
 - **Every change needs a reproducible test that runs with no person watching** and is wired into
   `.github/workflows/ci.yml`. Test programs are assembled from source in `tests/` (nasm), never game
   binaries.
-- **Never commit original game data** (CyberMage, Stonekeep or any other): no executables, assets,
+- **Never commit commercial program data** (games or any other software): no executables, assets,
   save states, memory dumps or traces of them.
+- **Keep the repo general-purpose**: never name the owner, the owner's other projects or specific
+  games in code, docs, commits or PR text. dbxxtender is for any DOS program.
 - Build DOSBox-X with `scripts/build_dosbox.sh` (pinned release tag inside). Run it headless:
   `SDL_VIDEODRIVER=dummy`, stdin from `/dev/null`, conf `[dosbox] debugger headless=true`,
   `--agent-config <env file>`, `-nopromptquit`.
@@ -19,4 +21,6 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
   blocks, so agent steps and breakpoints skip instructions in protected mode.
 - `dbxxtender/launcher.py` starts DOSBox-X headless; `dbxxtender/gdbstub.py` is the GDB server
   (linear addresses, eip reported linear). Tests: `tests/smoke/run.sh <tree>`,
-  `python3 tests/gdb/test_gdb.py <tree>`.
+  `python3 tests/gdb/test_gdb.py <tree>`, `python3 tests/snapshot/test_snapshot.py <tree>`.
+- `dbxxtender/snapshot.py`: RAM snapshots (.dbxsnap, or DOSBox-X .sav) and layout-aware diffs.
+- `ROADMAP.md` is the plan; update its tables when an item lands.

@@ -24,15 +24,14 @@ it; it drives a stock upstream build. What it adds:
 | Headless build script + smoke test, run in CI | Proves a stock build can be driven end to end by a script | done |
 | GDB remote-protocol adapter | Lets Ghidra's debugger (or `gdb`) attach to a running DOS program, including 32-bit protected-mode code (DOS4GW and similar) | done (tested with gdb; Ghidra not yet tested) |
 | MCP server | Lets Claude Code and other agents call the debugger as tools | planned |
-| State tooling | Save states, whole-RAM dumps, framebuffer from save states, layout-aware snapshot diffs | planned |
+| State tooling | RAM snapshots (live, from gdb, or from DOSBox-X `.sav` files) and layout-aware diffs | done; framebuffer capture planned |
 | Symbols and traces | Load Ghidra symbol exports; filtered, structured instruction traces | planned |
 
-The first users are two reverse-engineering projects: a ground-up rebuild (the primary test case,
-which needs state diffing, memory and graphics inspection, and tracing behaviour back to the original
-code) and a decompilation compared side by side with its original `.exe`.
+It is meant for any DOS program: typical uses are checking a decompilation or a ground-up rebuild
+against the original `.exe`, finding which code writes a piece of state, and capturing program state
+at chosen moments for comparison.
 
-The design and its reasoning are in the
-[design doc](https://claude.ai/artifact/K8taJLBaUwzf3LQAYwiaR1).
+What comes next is in [ROADMAP.md](ROADMAP.md).
 
 ## Requirements
 
@@ -110,7 +109,43 @@ How the adapter presents the guest:
 
 `-v` logs every protocol packet.
 
-### 4. Drive DOSBox-X from your own script
+### 4. Snapshot RAM and diff it
+
+At a breakpoint in gdb (or Ghidra's debugger console):
+
+```
+(gdb) monitor snapshot /tmp/before.dbxsnap
+(gdb) continue
+(gdb) monitor snapshot /tmp/after.dbxsnap
+```
+
+Then diff any two snapshots. DOSBox-X's own save states (`.sav`, from Capture > Save state) work as
+inputs too, so existing hand-made states can be compared:
+
+```sh
+python3 -m dbxxtender diff /tmp/before.dbxsnap /tmp/after.dbxsnap
+python3 -m dbxxtender diff state1.sav state2.sav --layout player.layout --base 0x1A2B30
+python3 -m dbxxtender diff a.dbxsnap b.dbxsnap --range 0x100000:0x400000 --json
+```
+
+A snapshot is guest physical RAM from address 0 plus the registers. Video memory and ROM
+(`0xA0000`-`0xFFFFF`) are left out of live snapshots, because reading VGA memory changes its latches.
+Without a layout, the diff lists changed address ranges with their old and new bytes. A layout file
+names fields at offsets from `--base`, one per line:
+
+```
+# name      offset  type     [count]
+health      0x10    s16
+position    0x20    s32      3
+flags       0x2C    u8
+name        0x30    bytes:16
+```
+
+Types are `u8`, `s8`, `u16`, `s16`, `u32`, `s32`, `f32` and `bytes:N`; a count makes an array. The diff
+then reports `health @0x1a2b40: 100 (0x0064) -> 87 (0x0057)`, and lists only the changed bytes that
+no field covers as raw ranges. From Python: `dbxxtender.snapshot.take()`, `load()` and `diff()`.
+
+### 5. Drive DOSBox-X from your own script
 
 Scripts can also talk to the agent directly. `dbxxtender/launcher.py` starts DOSBox-X headless and
 returns the agent client that ships in the DOSBox-X tree (`.dosbox-x/client/python/dosbox_agent`):
@@ -135,7 +170,9 @@ Every change comes with a test that runs headless with no person watching.
 `.github/workflows/ci.yml` builds the pinned DOSBox-X release (cached between runs) and runs the
 smoke test and the GDB adapter test on every push and pull request. The GDB test assembles
 `tests/programs/pm32.asm`, a small program that switches to 32-bit flat protected mode by itself,
-and drives it with real gdb: breakpoint, memory reads, `stepi`, a hardware watchpoint, Ctrl-C.
+and drives it with real gdb: breakpoint, memory reads, `monitor snapshot`, `stepi`, a hardware
+watchpoint, Ctrl-C. The snapshot test diffs two snapshots one loop iteration apart against a layout,
+and parses a synthetic DOSBox-X `.sav`.
 
 ## Game data
 
