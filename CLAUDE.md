@@ -15,3 +15,8 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
 - The agent's Python client lives in the DOSBox-X tree (`client/python/dosbox_agent`); import it from
   there rather than copying it (it is GPL-2.0 like DOSBox-X).
 - Agent register values come back as hex strings and use 32-bit names (`ecx`, not `cx`).
+- Debug runs need `[cpu] core=normal` (the launcher sets it): the dynamic core executes whole
+  blocks, so agent steps and breakpoints skip instructions in protected mode.
+- `dbxxtender/launcher.py` starts DOSBox-X headless; `dbxxtender/gdbstub.py` is the GDB server
+  (linear addresses, eip reported linear). Tests: `tests/smoke/run.sh <tree>`,
+  `python3 tests/gdb/test_gdb.py <tree>`.

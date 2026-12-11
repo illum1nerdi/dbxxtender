@@ -16,7 +16,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-            build-essential autoconf automake libtool pkg-config nasm \
+            build-essential autoconf automake libtool pkg-config nasm gdb \
             libsdl2-dev libsdl2-net-dev libpng-dev zlib1g-dev libpcap-dev \
             libfreetype-dev libasound2-dev libxkbfile-dev libxrandr-dev libslirp-dev
 
@@ -33,3 +33,6 @@ jobs:
 
       - name: Headless smoke test
         run: tests/smoke/run.sh .dosbox-x
+
+      - name: GDB adapter test (real gdb, 32-bit protected mode)
+        run: python3 tests/gdb/test_gdb.py .dosbox-x

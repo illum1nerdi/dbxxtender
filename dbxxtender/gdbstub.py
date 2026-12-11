@@ -1,0 +1,402 @@
+"""GDB remote serial protocol server in front of DOSBox-X's RPC debugger agent.
+
+gdb (and Ghidra's GDB debugger connector) talk to this server over TCP; it translates each
+request into agent calls. It presents the guest as a 32-bit i386 target with a FLAT LINEAR
+address space:
+
+* memory addresses in `m`/`M` packets are linear addresses;
+* `eip` is reported as a linear address: CS*16 + IP in real and V86 mode, and
+  `pm_cs_base` + EIP in protected mode (0 by default, which is right for flat-model
+  programs such as DOS/4GW executables);
+* software breakpoints (`Z0`/`Z1`) are converted to the agent's CS:offset execution
+  breakpoints using the CPU mode and CS at the time they are inserted;
+* write watchpoints (`Z2`) become one agent memory-change breakpoint per byte. They fire when a
+  byte's VALUE changes, so a write of the same value is not reported.
+
+Register writes (`G`, `P`) are refused: the agent has no register write method.
+"""
+from __future__ import annotations
+
+import logging
+import select
+import socket
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+log = logging.getLogger("dbxxtender.gdb")
+
+# gdb's i386 register numbering: 16 core registers, then the x87 state.
+CORE_REGS = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi",
+             "eip", "eflags", "cs", "ss", "ds", "es", "fs", "gs"]
+X87_REGS = [(f"st{i}", 10) for i in range(8)] + [
+    (name, 4) for name in ("fctrl", "fstat", "ftag", "fiseg", "fioff", "foseg", "fooff", "fop")]
+
+TARGET_XML = """<?xml version="1.0"?>
+<!DOCTYPE target SYSTEM "gdb-target.dtd">
+<target version="1.0">
+  <architecture>i386</architecture>
+  <feature name="org.gnu.gdb.i386.core">
+    <reg name="eax" bitsize="32" type="int32" regnum="0"/>
+    <reg name="ecx" bitsize="32" type="int32"/>
+    <reg name="edx" bitsize="32" type="int32"/>
+    <reg name="ebx" bitsize="32" type="int32"/>
+    <reg name="esp" bitsize="32" type="data_ptr"/>
+    <reg name="ebp" bitsize="32" type="data_ptr"/>
+    <reg name="esi" bitsize="32" type="int32"/>
+    <reg name="edi" bitsize="32" type="int32"/>
+    <reg name="eip" bitsize="32" type="code_ptr"/>
+    <reg name="eflags" bitsize="32" type="int32"/>
+    <reg name="cs" bitsize="32" type="int32"/>
+    <reg name="ss" bitsize="32" type="int32"/>
+    <reg name="ds" bitsize="32" type="int32"/>
+    <reg name="es" bitsize="32" type="int32"/>
+    <reg name="fs" bitsize="32" type="int32"/>
+    <reg name="gs" bitsize="32" type="int32"/>
+    <reg name="st0" bitsize="80" type="i387_ext"/>
+    <reg name="st1" bitsize="80" type="i387_ext"/>
+    <reg name="st2" bitsize="80" type="i387_ext"/>
+    <reg name="st3" bitsize="80" type="i387_ext"/>
+    <reg name="st4" bitsize="80" type="i387_ext"/>
+    <reg name="st5" bitsize="80" type="i387_ext"/>
+    <reg name="st6" bitsize="80" type="i387_ext"/>
+    <reg name="st7" bitsize="80" type="i387_ext"/>
+    <reg name="fctrl" bitsize="32" type="int" group="float"/>
+    <reg name="fstat" bitsize="32" type="int" group="float"/>
+    <reg name="ftag" bitsize="32" type="int" group="float"/>
+    <reg name="fiseg" bitsize="32" type="int" group="float"/>
+    <reg name="fioff" bitsize="32" type="int" group="float"/>
+    <reg name="foseg" bitsize="32" type="int" group="float"/>
+    <reg name="fooff" bitsize="32" type="int" group="float"/>
+    <reg name="fop" bitsize="32" type="int" group="float"/>
+  </feature>
+</target>
+"""
+
+SIGINT = 2
+SIGTRAP = 5
+WAIT_SLICE_MS = 100
+
+
+def checksum(data: bytes) -> int:
+    return sum(data) & 0xFF
+
+
+def escape_binary(data: bytes) -> bytes:
+    out = bytearray()
+    for b in data:
+        if b in (0x23, 0x24, 0x7D, 0x2A):  # # $ } *
+            out += bytes((0x7D, b ^ 0x20))
+        else:
+            out.append(b)
+    return bytes(out)
+
+
+def le_hex(value: int, size: int) -> str:
+    return value.to_bytes(size, "little").hex()
+
+
+def _hex(value: str | int) -> int:
+    return value if isinstance(value, int) else int(value, 16)
+
+
+@dataclass
+class GdbServer:
+    """Serves one gdb connection against one agent session."""
+
+    client: Any                 # dosbox_agent.AgentClient
+    session_id: str
+    memory_address: Any         # dosbox_agent.MemoryAddress
+    pm_cs_base: int = 0
+    on_kill: Callable[[], None] | None = None
+    breakpoints: dict[tuple[str, int, int], list[str]] = field(default_factory=dict)
+    watch_ids: dict[str, int] = field(default_factory=dict)  # agent bp id -> watched linear address
+    no_ack: bool = False
+    _conn: socket.socket | None = None
+    _buffer: bytes = b""
+
+    # ---- guest state helpers -------------------------------------------------------------
+
+    def _registers(self) -> Any:
+        return self.client.get_registers(self.session_id)
+
+    def _cs_base(self, regs: Any) -> int:
+        if regs.cpu_mode == "protected":
+            return self.pm_cs_base
+        return _hex(regs.segments["cs"]) * 16
+
+    def _linear_pc(self, regs: Any) -> int:
+        return (self._cs_base(regs) + _hex(regs.instruction_pointer)) & 0xFFFFFFFF
+
+    def _register_values(self, regs: Any) -> list[int]:
+        values = []
+        for name in CORE_REGS:
+            if name == "eip":
+                values.append(self._linear_pc(regs))
+            elif name == "eflags":
+                values.append(_hex(regs.flags))
+            elif name in regs.segments:
+                values.append(_hex(regs.segments[name]))
+            else:
+                values.append(_hex(regs.general[name]))
+        return values
+
+    def _linear_to_segmented(self, address: int) -> tuple[int, int]:
+        regs = self._registers()
+        cs = _hex(regs.segments["cs"])
+        if regs.cpu_mode == "protected":
+            return cs, (address - self.pm_cs_base) & 0xFFFFFFFF
+        offset = address - cs * 16
+        if 0 <= offset <= 0xFFFF:
+            return cs, offset
+        return (address >> 4) & 0xFFFF, address & 0xF
+
+    # ---- packet I/O ----------------------------------------------------------------------
+
+    def _read_byte(self) -> int | None:
+        if not self._buffer:
+            data = self._conn.recv(4096)
+            if not data:
+                return None
+            self._buffer = data
+        b, self._buffer = self._buffer[0], self._buffer[1:]
+        return b
+
+    def _read_packet(self) -> str | None:
+        """Return the next packet body, or "\\x03" for an interrupt, or None at EOF."""
+        while True:
+            b = self._read_byte()
+            if b is None:
+                return None
+            if b == 0x03:
+                return "\x03"
+            if b == ord("$"):
+                break
+        body = bytearray()
+        while True:
+            b = self._read_byte()
+            if b is None:
+                return None
+            if b == ord("#"):
+                break
+            body.append(b)
+        c1, c2 = self._read_byte(), self._read_byte()
+        if c1 is None or c2 is None:
+            return None
+        if not self.no_ack:
+            ok = int(bytes((c1, c2)), 16) == checksum(bytes(body))
+            self._conn.sendall(b"+" if ok else b"-")
+            if not ok:
+                return self._read_packet()
+        return body.decode("latin-1")
+
+    def _send(self, body: str | bytes) -> None:
+        data = body.encode("latin-1") if isinstance(body, str) else body
+        packet = b"$" + data + b"#" + f"{checksum(data):02x}".encode()
+        while True:
+            self._conn.sendall(packet)
+            if self.no_ack:
+                return
+            ack = self._read_byte()
+            if ack is None or ack == ord("+"):
+                return
+            if ack == 0x03:      # interrupt while waiting for an ack: nothing is running
+                continue
+            if ack != ord("-"):
+                self._buffer = bytes((ack,)) + self._buffer
+                return
+
+    def _interrupt_pending(self) -> bool:
+        if self._buffer:
+            if self._buffer[0] == 0x03:
+                self._buffer = self._buffer[1:]
+                return True
+            return False
+        readable, _, _ = select.select([self._conn], [], [], 0)
+        if not readable:
+            return False
+        data = self._conn.recv(4096)
+        if not data:
+            raise ConnectionError("gdb disconnected while the target was running")
+        if data[0] == 0x03:
+            self._buffer = data[1:]
+            return True
+        self._buffer = data
+        return False
+
+    # ---- execution -----------------------------------------------------------------------
+
+    def _stop_reply(self, session: Any, signal: int = SIGTRAP) -> str:
+        if session.state not in ("stopped", "running"):
+            return "W00"
+        reason = session.stop_reason
+        if reason is not None and reason.breakpoint_id in self.watch_ids:
+            return f"T{signal:02x}watch:{self.watch_ids[reason.breakpoint_id]:x};thread:1;"
+        return f"T{signal:02x}thread:1;"
+
+    def _continue(self) -> str:
+        op = self.client.continue_(self.session_id)
+        while True:
+            result = self.client.wait(self.session_id, op.id, timeout_ms=WAIT_SLICE_MS)
+            if not result.running:
+                return self._stop_reply(result.session)
+            if self._interrupt_pending():
+                pause = self.client.pause(self.session_id)
+                while True:
+                    result = self.client.wait(self.session_id, pause.id, timeout_ms=1000)
+                    if not result.running:
+                        return self._stop_reply(result.session, SIGINT)
+
+    def _step(self) -> str:
+        session, _ = self.client.step(self.session_id, "into")
+        return self._stop_reply(session)
+
+    # ---- breakpoints ---------------------------------------------------------------------
+
+    def _insert(self, kind: str, address: int, length: int) -> str:
+        key = (kind, address, length)
+        if key in self.breakpoints:
+            return "OK"
+        if kind in ("0", "1"):
+            seg, off = self._linear_to_segmented(address)
+            bp = self.client.create_execution_breakpoint(self.session_id, seg, off)
+            self.breakpoints[key] = [bp.id]
+            return "OK"
+        if kind == "2":
+            ids = []
+            for i in range(max(1, length)):
+                bp = self.client.create_breakpoint(
+                    self.session_id, "memory_change", self.memory_address.linear(address + i))
+                ids.append(bp.id)
+                self.watch_ids[bp.id] = address
+            self.breakpoints[key] = ids
+            return "OK"
+        return ""  # read/access watchpoints: not supported by the agent
+
+    def _remove(self, kind: str, address: int, length: int) -> str:
+        ids = self.breakpoints.pop((kind, address, length), None)
+        if ids is None:
+            return "OK" if kind in ("0", "1", "2") else ""
+        for bp_id in ids:
+            self.client.delete_breakpoint(self.session_id, bp_id)
+            self.watch_ids.pop(bp_id, None)
+        return "OK"
+
+    # ---- request dispatch ----------------------------------------------------------------
+
+    def handle(self, packet: str) -> str | None:  # noqa: C901 - flat protocol dispatch
+        if packet == "\x03":
+            return None  # interrupt while already stopped: nothing to do
+        cmd = packet[:1]
+        if packet.startswith("qSupported"):
+            return "PacketSize=4000;qXfer:features:read+;QStartNoAckMode+;swbreak-;hwbreak+"
+        if packet == "QStartNoAckMode":
+            self._send("OK")
+            self.no_ack = True
+            return None
+        if packet.startswith("qXfer:features:read:target.xml:"):
+            offset, length = (int(x, 16) for x in packet.rsplit(":", 1)[1].split(","))
+            chunk = TARGET_XML.encode()[offset:offset + length]
+            more = offset + length < len(TARGET_XML.encode())
+            return (b"m" if more else b"l") + escape_binary(chunk)
+        if packet == "?":
+            return self._stop_reply(self.client.status(self.session_id))
+        if packet == "qAttached":
+            return "1"
+        if packet == "qC":
+            return "QC1"
+        if packet == "qfThreadInfo":
+            return "m1"
+        if packet == "qsThreadInfo":
+            return "l"
+        if cmd in ("H", "T"):
+            return "OK"
+        if packet == "g":
+            values = self._register_values(self._registers())
+            return "".join(le_hex(v, 4) for v in values) + "".join("xx" * size for _, size in X87_REGS)
+        if cmd == "p":
+            number = int(packet[1:], 16)
+            if number < len(CORE_REGS):
+                return le_hex(self._register_values(self._registers())[number], 4)
+            index = number - len(CORE_REGS)
+            if index < len(X87_REGS):
+                return "xx" * X87_REGS[index][1]
+            return "E45"
+        if cmd in ("G", "P"):
+            return "E01"
+        if cmd == "m":
+            address, length = (int(x, 16) for x in packet[1:].split(","))
+            try:
+                data = self.client.read_memory(self.session_id, self.memory_address.linear(address), length).data
+            except Exception as error:  # noqa: BLE001 - any agent refusal is an unreadable range
+                log.debug("m %x,%x failed: %s", address, length, error)
+                return "E14"
+            return data.hex()
+        if cmd == "M":
+            spec, payload = packet[1:].split(":", 1)
+            address, length = (int(x, 16) for x in spec.split(","))
+            data = bytes.fromhex(payload)
+            if len(data) != length:
+                return "E01"
+            if length == 0:
+                return "OK"
+            try:
+                self.client.write_memory(self.session_id, self.memory_address.linear(address), data)
+            except Exception as error:  # noqa: BLE001
+                log.debug("M %x,%x failed: %s", address, length, error)
+                return "E14"
+            return "OK"
+        if cmd == "c":
+            if len(packet) > 1:
+                return "E01"  # resuming at another address would need a register write
+            return self._continue()
+        if cmd == "s":
+            if len(packet) > 1:
+                return "E01"
+            return self._step()
+        if cmd in ("Z", "z"):
+            kind, address, length = packet[1:].split(",")[:3]
+            address_i, length_i = int(address, 16), int(length.split(";")[0], 16)
+            try:
+                if cmd == "Z":
+                    return self._insert(kind, address_i, length_i)
+                return self._remove(kind, address_i, length_i)
+            except Exception as error:  # noqa: BLE001
+                log.debug("%s failed: %s", packet, error)
+                return "E0e"
+        if cmd == "k":
+            if self.on_kill:
+                self.on_kill()
+            return None
+        if cmd == "D":
+            self._send("OK")
+            try:
+                self.client.continue_(self.session_id)
+            except Exception:  # noqa: BLE001 - detaching from an exited target is fine
+                pass
+            raise ConnectionAbortedError("detached")
+        return ""  # unsupported packet
+
+    def serve(self, conn: socket.socket) -> None:
+        self._conn = conn
+        while True:
+            packet = self._read_packet()
+            if packet is None:
+                return
+            log.debug("<- %r", packet)
+            try:
+                reply = self.handle(packet)
+            except ConnectionAbortedError:
+                return
+            if packet.startswith("k"):
+                return
+            if reply is not None:
+                log.debug("-> %r", reply[:120])
+                self._send(reply)
+
+
+def listen(host: str, port: int) -> socket.socket:
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind((host, port))
+    server.listen(1)
+    return server
