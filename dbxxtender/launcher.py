@@ -19,6 +19,7 @@ HEADLESS_CONF = """[sdl]
 autolock=false
 [dosbox]
 debugger headless=true
+memsize={memsize}
 [cpu]
 # The dynamic core runs whole basic blocks, so single steps and breakpoints would skip
 # instructions in protected mode. The debugger needs the normal core.
@@ -51,6 +52,7 @@ class HeadlessDosbox:
     executable: Path | None = None
     cycles: str = "max"
     ems: bool = False
+    memsize_mb: int = 16
     start_timeout_s: float = 30.0
     process: subprocess.Popen | None = None
     client: Any = None
@@ -74,7 +76,8 @@ class HeadlessDosbox:
             "max_trace_events=10000\n"
         )
         conf = self.scratch / "dosbox.conf"
-        conf.write_text(HEADLESS_CONF.format(cycles=self.cycles, ems="true" if self.ems else "false"))
+        conf.write_text(HEADLESS_CONF.format(cycles=self.cycles, ems="true" if self.ems else "false",
+                                       memsize=self.memsize_mb))
         env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
         self._log = open(self.scratch / "dosbox.log", "w")
         self.process = subprocess.Popen(
