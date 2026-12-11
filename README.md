@@ -35,8 +35,9 @@ What comes next is in [ROADMAP.md](ROADMAP.md).
 
 ## Requirements
 
-- **Linux** (tested on Ubuntu 24.04). macOS should work, since the agent supports Unix sockets
-  there, but is untested. Windows uses a named pipe instead and is not supported yet.
+- **Linux** (tested on Ubuntu 24.04) or **Windows 10/11 x64** (tested on the GitHub Windows Server
+  2022 runner). On Windows the agent listens on a named pipe instead of a Unix socket; the launcher
+  picks the right one. macOS should work through a Unix socket but is untested.
 - **DOSBox-X built from the `-ai` release** with the debugger and agent enabled. `scripts/build_dosbox.sh`
   does this; the release tag it uses is pinned inside the script.
 - Build tools and libraries for DOSBox-X. On Ubuntu:
@@ -47,8 +48,12 @@ What comes next is in [ROADMAP.md](ROADMAP.md).
       libfreetype-dev libasound2-dev libxkbfile-dev libxrandr-dev libslirp-dev
   ```
 
+- On Windows: **Visual Studio 2022** (or its Build Tools) with the C++ desktop workload, and git.
+  The official DOSBox-X Windows downloads are built without the agent, so you build it yourself.
 - **Python 3.10+** (standard library only).
-- **nasm**, to assemble the test programs, and **gdb** for the adapter test.
+- **nasm**, to assemble the test programs, and **gdb** for the adapter test. On Windows, MSYS2's
+  `mingw-w64-x86_64-gdb` works; point the test at it with the `GDB` environment variable if it is
+  not on `PATH`.
 - About 1 GB of disk for the DOSBox-X build, and around 12 minutes to compile it on 4 cores.
 
 ## Usage
@@ -61,6 +66,18 @@ scripts/build_dosbox.sh .dosbox-x <tag-or-branch> # or another upstream ref, e.g
 ```
 
 The executable ends up at `.dosbox-x/src/dosbox-x`.
+
+On Windows, from PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build_dosbox.ps1 -Dest .dosbox-x
+```
+
+This clones the same pinned tag and builds its `Agent Debug SDL2` x64 configuration with MSBuild
+(found on `PATH` or through `vswhere`). The executable ends up at
+`.dosbox-x\bin\x64\Agent Debug SDL2\dosbox-x.exe`. Every command below works the same on Windows
+with `python` in place of `python3` and `python tests/smoke/smoke.py .dosbox-x` in place of
+`run.sh`.
 
 ### 2. Run the smoke test
 
@@ -193,7 +210,8 @@ program must be an 8.3 DOS file name inside the `C:` folder; one session runs pe
 
 Every change comes with a test that runs headless with no person watching.
 `.github/workflows/ci.yml` builds the pinned DOSBox-X release (cached between runs) and runs the
-smoke test and the GDB adapter test on every push and pull request. The GDB test assembles
+smoke, GDB adapter, snapshot and MCP tests on every push and pull request, on both Ubuntu and
+Windows. The GDB test assembles
 `tests/programs/pm32.asm`, a small program that switches to 32-bit flat protected mode by itself,
 and drives it with real gdb: breakpoint, memory reads, `monitor snapshot`, `stepi`, a hardware
 watchpoint, Ctrl-C. The MCP test speaks the protocol over stdio and runs every

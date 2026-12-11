@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,19 @@ cycles={cycles}
 [dos]
 ems={ems}
 """
+
+
+IS_WINDOWS = os.name == "nt"
+# Visual Studio configuration that compiles the agent in. The published Windows release builds
+# use the Release configurations, which leave it out.
+WINDOWS_CONFIGURATION = "Agent Debug SDL2"
+
+
+def default_executable(dosbox_tree: Path) -> Path:
+    tree = Path(dosbox_tree).resolve()
+    if IS_WINDOWS:
+        return tree / "bin" / "x64" / WINDOWS_CONFIGURATION / "dosbox-x.exe"
+    return tree / "src" / "dosbox-x"
 
 
 def import_agent_client(dosbox_tree: Path) -> Any:
@@ -60,38 +74,52 @@ class HeadlessDosbox:
 
     def start(self) -> "HeadlessDosbox":
         self.agent = import_agent_client(self.dosbox_tree)
-        exe = self.executable or Path(self.dosbox_tree).resolve() / "src" / "dosbox-x"
+        exe = Path(self.executable) if self.executable else default_executable(self.dosbox_tree)
+        if not exe.exists():
+            raise FileNotFoundError(f"no DOSBox-X executable at {exe}")
         self.scratch.mkdir(parents=True, exist_ok=True)
-        sock = self.scratch / "agent.sock"
+        if IS_WINDOWS:
+            transport, endpoint = "named_pipe", rf"\\.\pipe\dbxxtender-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        else:
+            transport, endpoint = "unix_socket", str(self.scratch / "agent.sock")
         env_file = self.scratch / "agent.env"
         env_file.write_text(
-            "transport=unix_socket\n"
-            f"endpoint={sock}\n"
+            f"transport={transport}\n"
+            f"endpoint={endpoint}\n"
             f"dosbox_executable={exe}\n"
             f"dosbox_workdir={Path(self.workdir).resolve()}\n"
             "profile=production\n"
             "request_timeout_ms=10000\n"
             "max_message_bytes=1048576\n"
             "max_memory_read_bytes=65536\n"
-            "max_trace_events=10000\n"
+            "max_trace_events=10000\n",
+            newline="\n",
         )
         conf = self.scratch / "dosbox.conf"
         conf.write_text(HEADLESS_CONF.format(cycles=self.cycles, ems="true" if self.ems else "false",
-                                       memsize=self.memsize_mb))
+                                       memsize=self.memsize_mb), newline="\n")
         env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
         self._log = open(self.scratch / "dosbox.log", "w")
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         self.process = subprocess.Popen(
             [str(exe), "-conf", str(conf), "--agent-config", str(env_file), "-nopromptquit"],
             stdin=subprocess.DEVNULL, stdout=self._log, stderr=subprocess.STDOUT, env=env,
-            cwd=str(self.scratch))
+            cwd=str(self.scratch), creationflags=flags)
+        self.client = self.agent.AgentClient.from_config(env_file)
+        # Wait until the agent answers: that covers the socket file appearing on POSIX and the
+        # named pipe being created on Windows, which leaves no file to watch.
         deadline = time.time() + self.start_timeout_s
-        while not sock.exists():
+        while True:
             if self.process.poll() is not None:
                 raise RuntimeError(f"DOSBox-X exited with {self.process.returncode}; see {self.scratch}/dosbox.log")
-            if time.time() > deadline:
-                raise TimeoutError(f"agent socket {sock} did not appear; see {self.scratch}/dosbox.log")
-            time.sleep(0.1)
-        self.client = self.agent.AgentClient.from_config(env_file)
+            try:
+                self.client.capabilities()
+                break
+            except Exception as error:  # noqa: BLE001 - not listening yet
+                if time.time() > deadline:
+                    raise TimeoutError(f"agent at {endpoint} did not answer: {error}; "
+                                       f"see {self.scratch}/dosbox.log") from error
+                time.sleep(0.2)
         return self
 
     def close(self) -> None:
