@@ -39,3 +39,6 @@ jobs:
 
       - name: Snapshot and diff test
         run: python3 tests/snapshot/test_snapshot.py .dosbox-x
+
+      - name: MCP server test
+        run: python3 tests/mcp/test_mcp.py .dosbox-x

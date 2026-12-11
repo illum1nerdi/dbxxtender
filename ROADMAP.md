@@ -16,47 +16,44 @@ requests to `joncampbell123/dosbox-x` branch `main-ai` so dbxxtender keeps runni
 | --- | --- |
 | Headless build of the stock `-ai` release, scripted smoke test, CI | PR #1 |
 | GDB remote-protocol adapter: i386 registers, linear memory, breakpoints, `stepi`, write watchpoints, Ctrl-C; tested with real gdb on 32-bit protected-mode code | PR #2 |
+| RAM snapshots, `.sav` loading, layout-aware diff, gdb `monitor snapshot` | PR #3 |
+| MCP server (stdio): start, registers, memory, step, run, breakpoints, watchpoints, snapshot, diff | PR #4 |
 
 ## Phase 1: observe the original program
 
-1. **RAM snapshots and layout-aware diff** *(PR #3)*. Dump guest RAM and registers to a snapshot
-   file from a script or from gdb (`monitor snapshot`), read existing DOSBox-X `.sav` save states too,
-   and diff any two of them. A layout file names fields relative to a base address (for example, a
-   structure the program allocates at run time), so a diff reads "player.health 100 -> 87" instead of
-   raw offsets.
-2. **MCP server**: the launcher, agent calls, snapshots and diffs exposed as tools that Claude Code
-   and other MCP clients can call directly (start, step, break, run, read, snapshot, diff).
-3. **Ghidra attach** *(local setup)*. Connect Ghidra's GDB debugger to the adapter with the program
+Snapshots, diffs and the MCP server are done (see above).
+
+1. **Ghidra attach** *(in progress; local setup)*. Connect Ghidra's GDB debugger to the adapter with the program
    loaded in Ghidra, and document the steps. The open problem is address mapping for programs that a
    DOS extender relocates: Ghidra's loaders place LE/LX objects at static addresses, while DOS/4GW and
    similar extenders load them elsewhere at run time. The adapter needs a module map (or a Ghidra
    rebase script) that finds the runtime object bases and translates.
-4. **Symbols**: load symbol tables exported from Ghidra (or plain name/address lists) so
+2. **Symbols**: load symbol tables exported from Ghidra (or plain name/address lists) so
    breakpoints, stop reports, traces and snapshot diffs use function and data names.
 
 ## Phase 2: compare an original against a rebuild or decompilation
 
-5. **Trace and coverage export**. Use the agent's `trace.*` methods to record executed addresses
+3. **Trace and coverage export**. Use the agent's `trace.*` methods to record executed addresses
    and call edges over a window, filtered by address range, and write JSON plus a Ghidra script that
    marks covered functions. Replaces multi-gigabyte `LOGCPU.TXT` captures. Follow-on: an INT 21h and
    DPMI call log.
-6. **Sampling and wait-on-condition**. Sample a watch list (layout fields) every N instructions or
+4. **Sampling and wait-on-condition**. Sample a watch list (layout fields) every N instructions or
    per frame to TSV, and "run until expression" (for example, until `player.health < 50`).
-7. **Cross-program state comparison**. A documented dump format (layout-described structures) that
+5. **Cross-program state comparison**. A documented dump format (layout-described structures) that
    a native rebuild or a decompiled port can also write, so the original and the new program can be
    diffed at matching moments.
 
 ## Phase 3: determinism
 
-8. **Scripted input** *(upstream)*: keyboard and mouse events through the agent.
-9. **Record and replay**: fixed cycles and clock, recorded input, replay to the same instruction
+6. **Scripted input** *(upstream)*: keyboard and mouse events through the agent.
+7. **Record and replay**: fixed cycles and clock, recorded input, replay to the same instruction
    count. Needed before original-versus-rebuild diffs are free of timing noise.
 
 ## Phase 4: breadth
 
-10. **More program types in the test suite**: real-mode `.EXE` with relocations, a DOS/4GW-style LE
+8. **More program types in the test suite**: real-mode `.EXE` with relocations, a DOS/4GW-style LE
     executable built from source, and other extenders, so each memory model is covered in CI.
-11. **Windows support** *(local setup)*: the agent uses a named pipe on Windows. Add that transport
+9. **Windows support** *(local setup)*: the agent uses a named pipe on Windows. Add that transport
     to the launcher and a Windows CI job.
 
 ## Upstream pull requests to DOSBox-X `main-ai`

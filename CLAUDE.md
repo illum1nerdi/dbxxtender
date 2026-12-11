@@ -21,6 +21,8 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
   blocks, so agent steps and breakpoints skip instructions in protected mode.
 - `dbxxtender/launcher.py` starts DOSBox-X headless; `dbxxtender/gdbstub.py` is the GDB server
   (linear addresses, eip reported linear). Tests: `tests/smoke/run.sh <tree>`,
-  `python3 tests/gdb/test_gdb.py <tree>`, `python3 tests/snapshot/test_snapshot.py <tree>`.
+  `python3 tests/gdb/test_gdb.py <tree>`, `python3 tests/snapshot/test_snapshot.py <tree>`, `python3 tests/mcp/test_mcp.py <tree>`.
+- `dbxxtender/target.py` wraps one session in linear addresses; `dbxxtender/mcp_server.py` is the
+  stdio MCP server built on it (stdlib only).
 - `dbxxtender/snapshot.py`: RAM snapshots (.dbxsnap, or DOSBox-X .sav) and layout-aware diffs.
 - `ROADMAP.md` is the plan; update its tables when an item lands.
