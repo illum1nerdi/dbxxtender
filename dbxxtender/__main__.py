@@ -143,6 +143,10 @@ def _run_to_start(args: argparse.Namespace, target: "Target") -> bool:
         from . import keys  # noqa: PLC0415
 
         target.send_keys(keys.parse(args.keys))
+    if getattr(args, "mouse", None):
+        from . import mouse  # noqa: PLC0415
+
+        target.send_mouse(mouse.parse(args.mouse))
     return True
 
 
@@ -341,6 +345,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--start", metavar="ADDR", help="run to this address (or symbol) first")
         p.add_argument("--keys", metavar="SPEC", help="keyboard input queued at the start point, e.g. "
                        "'enter wait:500 \"hello\" lctrl+c' (needs a DOSBox-X build with input.keyboard)")
+        p.add_argument("--mouse", metavar="SPEC", help="mouse input queued at the start point, e.g. "
+                       "'move:40,-16 click wait:200 +left move:8,0 -left' (needs input.mouse)")
         p.add_argument("--timeout", type=int, default=120, help="seconds to wait for each step (default 120)")
         p.add_argument("--cycles", default="max", help="DOSBox-X cycles setting (default max)")
         p.add_argument("--memsize", type=int, default=16, help="guest RAM in MB (default 16)")

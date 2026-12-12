@@ -171,6 +171,16 @@ class DosDebugServer:
                          "events": {"type": "array", "items": {"type": "object"},
                                     "description": "{key, action: press|release|tap, delay_ms, hold_ms}"}}),
                 self.send_keys),
+            "dos_mouse": (
+                "Queue mouse input; it arrives in emulated time once the program runs. Give `mouse` (a "
+                "spec: move:DX,DY in mickeys, click[:left|right|middle], +left/-left to press/release, "
+                "wait:MS, gap:MS, hold:MS) or raw `events`. Reaches INT 33h, the PS/2 and serial mouse. "
+                "Needs a DOSBox-X build with the agent's input.mouse.",
+                _schema({"mouse": {"type": "string"},
+                         "events": {"type": "array", "items": {"type": "object"},
+                                    "description": "{action: move|press|release|click, dx, dy, button, "
+                                    "delay_ms, hold_ms}"}}),
+                self.send_mouse),
             "dos_symbol": (
                 "Look up a symbol name (returns its address) or an address (returns the symbol and offset).",
                 _schema({"query": ADDRESS}, ["query"]), self.symbol),
@@ -234,6 +244,14 @@ class DosDebugServer:
         else:
             events = list(a["events"])
         return {"queued": len(events), "scheduled_ms": self._t().send_keys(events)}
+
+    def send_mouse(self, a: dict[str, Any]) -> Any:
+        from . import mouse  # noqa: PLC0415
+
+        if bool(a.get("mouse")) == bool(a.get("events")):
+            raise ValueError("give exactly one of mouse or events")
+        events = mouse.parse(a["mouse"]) if a.get("mouse") else list(a["events"])
+        return {"queued": len(events), "scheduled_ms": self._t().send_mouse(events)}
 
     def symbol(self, a: dict[str, Any]) -> Any:
         t = self._t()

@@ -108,6 +108,22 @@ class Target:
         result = self.client.call("input.keyboard", {"session_id": self.session_id, "events": list(events)})
         return int(result["scheduled_ms"])
 
+    def mouse_supported(self) -> bool:
+        """Whether this DOSBox-X build has the agent's input.mouse method."""
+        capabilities = self.client.capabilities()
+        return bool((capabilities.get("input") or {}).get("mouse"))
+
+    def send_mouse(self, events: list[dict[str, Any]]) -> int:
+        """Queue mouse events (see dbxxtender.mouse); returns the emulated ms of the last one."""
+        from . import keys  # noqa: PLC0415
+
+        if len(events) > keys.MAX_EVENTS:
+            raise ValueError(f"at most {keys.MAX_EVENTS} mouse events per call")
+        if not self.mouse_supported():
+            raise RuntimeError("this DOSBox-X build has no mouse input (agent method input.mouse)")
+        result = self.client.call("input.mouse", {"session_id": self.session_id, "events": list(events)})
+        return int(result["scheduled_ms"])
+
     # ---- breakpoints ---------------------------------------------------------------------
 
     def add_breakpoint(self, address: Any, once: bool = False) -> str:

@@ -99,13 +99,13 @@ jobs:
       - name: Ghidra test (headless import agrees with the adapter)
         run: python3 tests/ghidra/test_ghidra.py .dosbox-x .ghidra/ghidra_12.1.3_PUBLIC
 
-  # Keyboard input needs the agent's input.keyboard method, which is not in a DOSBox-X release yet:
+  # Keyboard and mouse input need the agent's input.keyboard and input.mouse methods, which is not in a DOSBox-X release yet:
   # build the branch that adds it (proposed upstream to main-ai) until a release has it.
   input:
     runs-on: ubuntu-24.04
     env:
       INPUT_REPO: https://github.com/${{ github.repository_owner }}/dosbox-x.git
-      INPUT_REF: claude/agent-keyboard-input
+      INPUT_REF: claude/agent-mouse-input
     steps:
       - uses: actions/checkout@v4
 
@@ -128,11 +128,11 @@ jobs:
           path: .dosbox-x-input
           key: dosbox-x-input-${{ runner.os }}-${{ steps.ref.outputs.sha }}-${{ hashFiles('scripts/build_dosbox.sh') }}
 
-      - name: Build DOSBox-X with keyboard input
+      - name: Build DOSBox-X with keyboard and mouse input
         if: steps.cache.outputs.cache-hit != 'true'
         run: scripts/build_dosbox.sh .dosbox-x-input "$INPUT_REF" "$INPUT_REPO"
 
-      - name: Keyboard input test (API, CLI, MCP)
+      - name: Keyboard and mouse input test (API, CLI, MCP)
         run: python3 tests/input/test_input.py .dosbox-x-input
 
   windows:

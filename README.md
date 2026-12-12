@@ -26,7 +26,7 @@ it; it drives a stock upstream build. What it adds:
 | MCP server | Lets Claude Code and other agents call the debugger as tools | done |
 | State tooling | RAM snapshots (live, from gdb, or from DOSBox-X `.sav` files) and layout-aware diffs | done; framebuffer capture planned |
 | Symbols and traces | Ghidra symbol exports and Watcom maps; executed-address traces with call edges and per-function coverage, marked back in Ghidra | done |
-| Keyboard input | Scripted key presses in emulated time, so a program reaches the same states on every run | done; needs a DOSBox-X build with the agent's `input.keyboard` (proposed upstream) |
+| Keyboard and mouse input | Scripted key presses and mouse events in emulated time, so a program reaches the same states on every run | done; needs a DOSBox-X build with the agent's `input.keyboard` and `input.mouse` (proposed upstream) |
 
 It is meant for any DOS program: typical uses are checking a decompilation or a ground-up rebuild
 against the original `.exe`, finding which code writes a piece of state, and capturing program state
@@ -311,11 +311,12 @@ A spec file has `value NAME ADDRESS TYPE [COUNT]` and `struct NAME BASE LAYOUT [
 picks the moment by a condition over the spec's names instead. `compare` exits 1 when the files
 differ and prints JSON with `--json`.
 
-### 7a. Type on the program's keyboard
+### 7a. Type on the program's keyboard and move its mouse
 
-With a DOSBox-X build whose agent has `input.keyboard` (proposed upstream to `main-ai`; build it
-with `scripts/build_dosbox.sh .dosbox-x-input claude/agent-keyboard-input <fork url>` until a release
-has it), every command that runs a program takes `--keys`, and the MCP server has `dos_keys`:
+With a DOSBox-X build whose agent has `input.keyboard` and `input.mouse` (proposed upstream to
+`main-ai`; build it with `scripts/build_dosbox.sh .dosbox-x-input claude/agent-mouse-input <fork url>`
+until a release has them), every command that runs a program takes `--keys` and `--mouse`, and the
+MCP server has `dos_keys` and `dos_mouse`:
 
 ```sh
 python3 -m dbxxtender until --dosbox-tree .dosbox-x-input --dir ./runtime --program GAME.EXE \
@@ -329,6 +330,13 @@ default). The keys are queued when the program reaches its start point (`--start
 point) and arrive in **emulated** time as it runs, at the keyboard controller: the program sees
 real scancodes through port 0x60, its own INT 9 handler and the BIOS buffer. From Python:
 `dbxxtender.keys.parse()` and `Target.send_keys()`.
+
+A mouse spec works the same way: `move:DX,DY` moves by mickeys (the INT 33h cursor follows the
+driver's ratio, by default one pixel per mickey across and one per two down), `click`,
+`click:right`, `+left`/`-left` press or release (a drag is `+left move:40,0 -left`), plus `wait:`,
+`gap:` and `hold:`. Events reach the INT 33h driver (position, buttons, motion counters, press
+counts, the event handler), the PS/2 mouse and a serial mouse, with no host cursor involved.
+From Python: `dbxxtender.mouse.parse()` and `Target.send_mouse()`.
 
 ### 8. Let an AI agent debug through MCP
 
@@ -401,10 +409,12 @@ test below on each push to main and each pull request, on both Ubuntu and Window
   MCP tools by name.
 - **Program types**: a real-mode large-model MZ program (Target API, gdb, a real-mode trace) and the LE
   program under DOS/32A.
-- **Keyboard input** (Ubuntu, job `input`, on a DOSBox-X build of the branch that adds
-  `input.keyboard`): `tests/programs/keys.asm` hooks INT 9 and reads the BIOS; a key spec typed
-  through the Python API, `until --keys` and MCP `dos_keys` must arrive as the expected scancodes and
-  characters. The key spec parser is also tested offline in the other jobs.
+- **Keyboard and mouse input** (Ubuntu, job `input`, on a DOSBox-X build of the branch that adds
+  `input.keyboard` and `input.mouse`): `tests/programs/keys.asm` hooks INT 9 and reads the BIOS, and a
+  key spec typed through the Python API, `until --keys` and MCP `dos_keys` must arrive as the expected
+  scancodes and characters; `tests/programs/mouse.asm` polls INT 33h, and mouse specs sent through the
+  same three routes must move its cursor, motion counters and buttons exactly. The spec parsers are
+  also tested offline in the other jobs.
 - **Ghidra**: headless Ghidra with the LE loader imports the same program; its layout and bytes must
   agree with the adapter, exported symbols must load, and MarkCoverage.java must mark a recorded
   trace's functions; the MZ loader's import of the real-mode program must agree with live memory.
