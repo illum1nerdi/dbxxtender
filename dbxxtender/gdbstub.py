@@ -10,6 +10,10 @@ address space:
   programs such as DOS/4GW executables);
 * software breakpoints (`Z0`/`Z1`) are converted to the agent's CS:offset execution
   breakpoints using the CPU mode and CS at the time they are inserted;
+* with an object map (`object_map`, see dbxxtender.le), addresses inside the program's LE
+  objects are the STATIC addresses its object table records, which is where Ghidra and other
+  static tools place them; the server translates to and from the runtime addresses the DOS
+  extender chose, object by object. Addresses outside the objects stay linear;
 * write watchpoints (`Z2`) become one agent memory-change breakpoint per byte. They fire when a
   byte's VALUE changes, so a write of the same value is not reported.
 
@@ -111,7 +115,8 @@ class GdbServer:
     on_kill: Callable[[], None] | None = None
     memory_size: int = 16 * 1024 * 1024  # bytes of guest RAM, for `monitor snapshot`
     breakpoints: dict[tuple[str, int, int], list[str]] = field(default_factory=dict)
-    watch_ids: dict[str, int] = field(default_factory=dict)  # agent bp id -> watched linear address
+    watch_ids: dict[str, int] = field(default_factory=dict)  # agent bp id -> watched gdb address
+    object_map: Any = None      # dbxxtender.le.ObjectMap: gdb then speaks the program's static addresses
     no_ack: bool = False
     _conn: socket.socket | None = None
     _buffer: bytes = b""
@@ -129,11 +134,19 @@ class GdbServer:
     def _linear_pc(self, regs: Any) -> int:
         return (self._cs_base(regs) + _hex(regs.instruction_pointer)) & 0xFFFFFFFF
 
+    def _runtime(self, address: int) -> int:
+        """gdb address -> guest linear address (the same unless an object map is loaded)."""
+        return self.object_map.to_runtime(address) if self.object_map else address
+
+    def _static(self, address: int) -> int:
+        """Guest linear address -> the address gdb and static tools use for it."""
+        return self.object_map.to_static(address) if self.object_map else address
+
     def _register_values(self, regs: Any) -> list[int]:
         values = []
         for name in CORE_REGS:
             if name == "eip":
-                values.append(self._linear_pc(regs))
+                values.append(self._static(self._linear_pc(regs)))
             elif name == "eflags":
                 values.append(_hex(regs.flags))
             elif name in regs.segments:
@@ -259,7 +272,7 @@ class GdbServer:
         if key in self.breakpoints:
             return "OK"
         if kind in ("0", "1"):
-            seg, off = self._linear_to_segmented(address)
+            seg, off = self._linear_to_segmented(self._runtime(address))
             bp = self.client.create_execution_breakpoint(self.session_id, seg, off)
             self.breakpoints[key] = [bp.id]
             return "OK"
@@ -267,7 +280,7 @@ class GdbServer:
             ids = []
             for i in range(max(1, length)):
                 bp = self.client.create_breakpoint(
-                    self.session_id, "memory_change", self.memory_address.linear(address + i))
+                    self.session_id, "memory_change", self.memory_address.linear(self._runtime(address + i)))
                 ids.append(bp.id)
                 self.watch_ids[bp.id] = address
             self.breakpoints[key] = ids
@@ -291,7 +304,11 @@ class GdbServer:
     def _monitor(self, command: str) -> str:
         words = shlex.split(command)
         if not words or words[0] == "help":
-            self._console("monitor snapshot <path>   save guest RAM and registers to a .dbxsnap file\n")
+            self._console("monitor snapshot <path>   save guest RAM and registers to a .dbxsnap file\n"
+                          "monitor objects           show the static -> runtime object map, if any\n")
+            return "OK"
+        if words[0] == "objects":
+            self._console((self.object_map.describe() if self.object_map else "no object map loaded") + "\n")
             return "OK"
         if words[0] == "snapshot" and len(words) == 2:
             from .snapshot import take  # noqa: PLC0415
@@ -353,7 +370,8 @@ class GdbServer:
         if cmd == "m":
             address, length = (int(x, 16) for x in packet[1:].split(","))
             try:
-                data = self.client.read_memory(self.session_id, self.memory_address.linear(address), length).data
+                data = self.client.read_memory(self.session_id, self.memory_address.linear(self._runtime(address)),
+                                               length).data
             except Exception as error:  # noqa: BLE001 - any agent refusal is an unreadable range
                 log.debug("m %x,%x failed: %s", address, length, error)
                 return "E14"
@@ -367,7 +385,7 @@ class GdbServer:
             if length == 0:
                 return "OK"
             try:
-                self.client.write_memory(self.session_id, self.memory_address.linear(address), data)
+                self.client.write_memory(self.session_id, self.memory_address.linear(self._runtime(address)), data)
             except Exception as error:  # noqa: BLE001
                 log.debug("M %x,%x failed: %s", address, length, error)
                 return "E14"

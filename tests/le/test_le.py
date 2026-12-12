@@ -1,0 +1,156 @@
+"""LE (DOS/4GW-style) program test: object table parsing, object location, and gdb speaking the
+program's static addresses.
+
+Usage: python3 tests/le/test_le.py <dosbox-x tree>
+Needs Open Watcom ($WATCOM or .watcom, see scripts/get_watcom.py) to build the test program, and
+gdb (or $GDB). Exit code 0 means every check passed.
+"""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "tests" / "programs"))
+from build_le import build  # noqa: E402
+from dbxxtender import le  # noqa: E402
+
+TREE = Path(sys.argv[1]).resolve()
+failures: list[str] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    print(("PASS " if ok else "FAIL ") + name + (f"  ({detail})" if detail else ""), flush=True)
+    if not ok:
+        failures.append(name)
+
+
+def offline_checks(exe: Path) -> None:
+    image = le.parse(exe)
+    check("two objects", len(image.objects) == 2, str(len(image.objects)))
+    code, data = image.objects
+    check("object 1 is code at 0x10000", code.executable and code.base == 0x10000, hex(code.base))
+    check("object 2 is data at 0x20000", not data.executable and data.base == 0x20000, hex(data.base))
+    check("code object has fixups", sum(map(sum, code.fixup_mask)) > 0)
+
+    # Synthetic RAM: each object placed at its own delta, fixup sites scribbled over, a couple
+    # of bytes the program "wrote", and an unrelocated copy of the code elsewhere as a decoy.
+    ram = bytearray(4 << 20)
+    where = {1: 0x15E000, 2: 0x160000}
+    for obj in image.objects:
+        img = bytearray(obj.image()[:obj.virtual_size])
+        for n, mask in enumerate(obj.fixup_mask):
+            for i, masked in enumerate(mask):
+                if masked and n * image.page_size + i < len(img):
+                    img[n * image.page_size + i] ^= 0x5A
+        img[len(img) // 2] ^= 0xFF
+        ram[where[obj.index]:where[obj.index] + len(img)] = img
+    ram[0x300000:0x300000 + code.virtual_size] = code.image()[:code.virtual_size]
+    found = le.locate(image, bytes(ram))
+    check("locate finds each object at its own delta",
+          [(p.object, p.runtime) for p in found.placements] == [(1, 0x15E000), (2, 0x160000)],
+          found.describe().replace("\n", "; "))
+    check("static -> runtime -> static round trip",
+          found.to_static(found.to_runtime(0x20080)) == 0x20080 and found.to_runtime(0x20080) == 0x160080)
+    check("addresses outside the objects stay linear", found.to_runtime(0x500) == 0x500)
+
+
+GDB_SCRIPT = """set pagination off
+set confirm off
+target remote 127.0.0.1:{port}
+printf "ENTRY pc=%x\\n", $pc
+break *{tick:#x}
+continue
+printf "TICK pc=%x\\n", $pc
+printf "MARKER %x\\n", *(unsigned int *){marker:#x}
+x/i $pc
+delete
+watch *(unsigned int *){counter:#x}
+continue
+printf "WATCH pc=%x counter=%x\\n", $pc, *(unsigned int *){counter:#x}
+delete
+monitor objects
+kill
+"""
+
+
+def gdb_checks(runtime: Path, scratch: Path, symbols: dict[str, int]) -> None:
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "dbxxtender", "gdb", "--dosbox-tree", str(TREE), "--dir", str(runtime),
+         "--program", "LE32.EXE", "--le", "--port", "0"],
+        cwd=str(REPO), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        env=dict(os.environ, PYTHONPATH=str(REPO)))
+    adapter_lines, port = [], None
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        line = proc.stdout.readline()
+        if not line:
+            break
+        print("adapter:", line.rstrip(), flush=True)
+        adapter_lines.append(line)
+        match = re.search(r"gdb remote on [\d.]+:(\d+)", line)
+        if match:
+            port = int(match.group(1))
+            break
+    check("adapter runs the program to its LE entry point", port is not None)
+    if port is None:
+        proc.kill()
+        print("".join(proc.stdout.readlines()))
+        return
+    deltas = re.findall(r"delta ([+-]0x[0-9a-f]+)", "".join(adapter_lines))
+    check("adapter reports both objects with different deltas", len(deltas) == 2 and deltas[0] != deltas[1],
+          str(deltas))
+
+    script = scratch / "commands.gdb"
+    script.write_text(GDB_SCRIPT.format(port=port, tick=symbols["tick_"], marker=symbols["_marker"],
+                                        counter=symbols["_counter"]))
+    result = subprocess.run([os.environ.get("GDB", "gdb"), "-batch", "-nx", "-x", str(script)],
+                            capture_output=True, text=True, timeout=180)
+    output = result.stdout + result.stderr
+    print(output, flush=True)
+    try:
+        rest, _ = proc.communicate(timeout=30)
+        print(rest, flush=True)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        check("adapter exits after gdb kills the target", False)
+
+    def value(pattern: str) -> int | None:
+        match = re.search(pattern, output)
+        return int(match.group(1), 16) if match else None
+
+    entry = value(r"ENTRY pc=(\w+)")
+    check("gdb sees the entry point at its static address", entry == symbols["entry"],
+          f"{entry and hex(entry)} vs {symbols['entry']:#x}")
+    tick = value(r"TICK pc=(\w+)")
+    check("breakpoint on a function's static address hits", tick == symbols["tick_"],
+          f"{tick and hex(tick)} vs {symbols['tick_']:#x}")
+    check("data read through the static address", value(r"MARKER (\w+)") == 0xC0DE0032)
+    watch_pc, counter = value(r"WATCH pc=(\w+)"), value(r"WATCH pc=\w+ counter=(\w+)")
+    check("watchpoint on a static data address fires inside tick()",
+          watch_pc is not None and symbols["tick_"] <= watch_pc < symbols["main_"],
+          watch_pc and hex(watch_pc))
+    check("counter changed", counter is not None and counter >= 1, str(counter))
+    check("monitor objects lists the map", "object 2: static 0x00020000" in output)
+
+
+def main() -> int:
+    work = Path(tempfile.mkdtemp(prefix="dbxx-le-"))
+    runtime = work / "runtime"
+    symbols = build(runtime)
+    print("symbols:", {k: hex(v) for k, v in symbols.items() if k in ("entry", "tick_", "main_", "_counter")})
+    offline_checks(runtime / "LE32.EXE")
+    gdb_checks(runtime, work, symbols)
+    print("RESULT:", "OK" if not failures else "FAILED " + ", ".join(failures))
+    return 0 if not failures else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
