@@ -11,6 +11,10 @@ byte must match, except fixup sites, where Ghidra holds the value relocated to t
 and the guest holds it relocated to the runtime bases: there the adapter's object map must turn
 one into the other.
 
+Real mode: Ghidra's MZ loader imports a 16-bit large-model program at 1000:0000; it must find
+functions where the 16-bit linker map and `--mz` put them, and agree with live memory byte for
+byte, except at relocation sites, where Ghidra adds 0x1000 and DOS adds the real load segment.
+
 Coverage: the adapter records a trace (`dbxxtender trace --le`) and MarkCoverage.java, run in the
 same Ghidra pass, must report the functions the trace ran as covered and an uncalled one as not.
 """
@@ -77,6 +81,58 @@ def run_ghidra(exe: Path, work: Path, addresses: list[int], symbol_file: Path, t
     if result.returncode != 0 or not lines:
         print(output[-4000:], flush=True)
     return "\n".join(lines)
+
+
+def mz_checks(work: Path) -> None:
+    from build_le import HERE, compile_dos4g  # noqa: PLC0415
+    from dbxxtender import mz  # noqa: PLC0415
+    from dbxxtender.launcher import HeadlessDosbox  # noqa: PLC0415
+
+    runtime = work / "mz"
+    exe = compile_dos4g(HERE / "mz16.c", runtime, "MZ16", system="dos")
+    image = mz.parse(exe)
+    table = symbols.load(runtime / "MZ16.MAP", exe)
+    first_reloc = mz.GHIDRA_BASE + image.relocations[0][1] * 16 + image.relocations[0][0]
+    addresses = [image.entry_static(), table.resolve("tick_"), table.resolve("main_"), first_reloc - 4]
+    project = work / "ghidra-mz"
+    project.mkdir()
+    headless = GHIDRA / "support" / ("analyzeHeadless.bat" if os.name == "nt" else "analyzeHeadless")
+    result = subprocess.run(
+        [str(headless), str(project), "mz", "-import", str(exe), "-loader", "MzLoader",
+         "-scriptPath", str(Path(__file__).parent), "-postScript", "DumpLayout.java",
+         *[f"{a:x}" for a in addresses], "-deleteProject"], capture_output=True, text=True, timeout=900)
+    output = result.stdout + result.stderr
+    lines = "\n".join(line for line in output.splitlines() if "DBXX " in line)
+    print(lines or output[-3000:], flush=True)
+    funcs = dict(re.findall(r"DBXX FUNC ([0-9a-f]+) (\S+)", lines))
+    for address, name in zip(addresses[:3], ("entry", "tick_", "main_")):
+        check(f"Ghidra (MZ) finds {name} at {address:#x}", funcs.get(f"{address:x}", "-") != "-")
+    ghidra_bytes = {int(a, 16): bytes.fromhex(h) for a, h in re.findall(r"DBXX BYTES ([0-9a-f]+) ([0-9a-f]{32})", lines)}
+
+    reloc_sites = {seg * 16 + off for off, seg in image.relocations}
+    with HeadlessDosbox(TREE, runtime) as box:
+        session, object_map = mz.start(box, "MZ16.EXE", [], exe)
+        load_segment = object_map.placements[0].runtime // 16
+        relocated = 0
+        for address in addresses:
+            live = box.client.read_memory(session.id, box.agent.MemoryAddress.linear(object_map.to_runtime(address)),
+                                          16).data
+            static = ghidra_bytes.get(address)
+            if static is None:
+                check(f"Ghidra (MZ) bytes at {address:#x}", False)
+                continue
+            ok, i, start = True, 0, address - mz.GHIDRA_BASE
+            while i < 16:
+                if start + i in reloc_sites and i + 2 <= 16:
+                    g, v = int.from_bytes(static[i:i + 2], "little"), int.from_bytes(live[i:i + 2], "little")
+                    ok &= (g - 0x1000) & 0xFFFF == (v - load_segment) & 0xFFFF
+                    relocated += 1
+                    i += 2
+                else:
+                    ok &= static[i] == live[i]
+                    i += 1
+            check(f"Ghidra (MZ) and live memory agree at {address:#x}", ok, f"ghidra {static.hex()} / live {live.hex()}")
+        check("Ghidra (MZ): a relocated segment was compared", relocated > 0, str(relocated))
 
 
 def run_gdb(runtime: Path, work: Path, addresses: list[int]) -> tuple[str, le.ObjectMap]:
@@ -183,6 +239,8 @@ def main() -> int:
           syms["entry"] in coverage and coverage[syms["entry"]][0] == 0, str(coverage.get(syms["entry"])))
     check("MarkCoverage.java's summary counts executed functions",
           re.search(r"DBXX COVERAGE [1-9]\d* of \d+ functions", ghidra) is not None)
+
+    mz_checks(work)
 
     gdb_out, object_map = run_gdb(runtime, work, addresses)
     check("adapter reports the object map", len(object_map.placements) == len(image.objects))

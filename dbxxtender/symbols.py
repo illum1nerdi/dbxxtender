@@ -125,13 +125,37 @@ def parse_watcom_map(text: str, object_bases: list[int]) -> list[Symbol]:
     return symbols
 
 
-def load(path: str | Path, le_path: str | Path | None = None) -> SymbolTable:
+def parse_watcom_map16(text: str, base: int) -> list[Symbol]:
+    """Symbols from a 16-bit Open Watcom map (`SSSS:OOOO name`, segments relative to the image):
+    address = base + segment * 16 + offset (base 0x10000 matches Ghidra's MZ loader)."""
+    symbols = []
+    in_memory_map = False
+    for line in text.splitlines():
+        if "Memory Map" in line:
+            in_memory_map = True
+            continue
+        if not in_memory_map:
+            continue
+        match = re.match(r"([0-9a-fA-F]{4}):([0-9a-fA-F]{4})[ +*]+(\S+)\s*$", line)
+        if match:
+            symbols.append(Symbol(base + int(match.group(1), 16) * 16 + int(match.group(2), 16), match.group(3)))
+    return symbols
+
+
+def load(path: str | Path, exe_path: str | Path | None = None) -> SymbolTable:
+    """A plain symbol file, or an Open Watcom map of `exe_path` (an LE or a real-mode MZ program;
+    the executable gives the object bases)."""
     text = Path(path).read_text(errors="replace")
-    if "Open Watcom Linker" in text[:2000] or re.search(r"^[0-9a-fA-F]{4}:[0-9a-fA-F]{8}", text, re.M):
-        if le_path is None:
-            raise ValueError(f"{path} is a Watcom map: the LE executable is needed for its object bases")
+    if "Open Watcom Linker" in text[:2000] or re.search(r"^[0-9a-fA-F]{4}:[0-9a-fA-F]{4,8}[ +*]", text, re.M):
+        if exe_path is None:
+            raise ValueError(f"{path} is a Watcom map: the executable is needed for its object bases")
         from . import le  # noqa: PLC0415
 
-        bases = [obj.base for obj in le.parse(le_path).objects]
+        try:
+            bases = [obj.base for obj in le.parse(exe_path).objects]
+        except ValueError:
+            from .mz import GHIDRA_BASE  # noqa: PLC0415
+
+            return SymbolTable(parse_watcom_map16(text, GHIDRA_BASE))
         return SymbolTable(parse_watcom_map(text, bases))
     return SymbolTable(parse_plain(text))
