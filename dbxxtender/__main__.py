@@ -133,13 +133,16 @@ def _start_target(args: argparse.Namespace) -> tuple[HeadlessDosbox, "Target"]:
 
 
 def _run_to_start(args: argparse.Namespace, target: "Target") -> bool:
-    if args.start is None:
-        return True
-    target.add_breakpoint(args.start, once=True)
-    stop = target.run(args.timeout * 1000)
-    if stop.get("reason") != "breakpoint":
-        print(f"dbxxtender: did not reach {args.start}: {stop}", file=sys.stderr)
-        return False
+    if args.start is not None:
+        target.add_breakpoint(args.start, once=True)
+        stop = target.run(args.timeout * 1000)
+        if stop.get("reason") != "breakpoint":
+            print(f"dbxxtender: did not reach {args.start}: {stop}", file=sys.stderr)
+            return False
+    if getattr(args, "keys", None):
+        from . import keys  # noqa: PLC0415
+
+        target.send_keys(keys.parse(args.keys))
     return True
 
 
@@ -336,6 +339,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--pm-cs-base", type=lambda v: int(v, 0), default=0,
                        help="linear base of the protected-mode code segment (default 0)")
         p.add_argument("--start", metavar="ADDR", help="run to this address (or symbol) first")
+        p.add_argument("--keys", metavar="SPEC", help="keyboard input queued at the start point, e.g. "
+                       "'enter wait:500 \"hello\" lctrl+c' (needs a DOSBox-X build with input.keyboard)")
         p.add_argument("--timeout", type=int, default=120, help="seconds to wait for each step (default 120)")
         p.add_argument("--cycles", default="max", help="DOSBox-X cycles setting (default max)")
         p.add_argument("--memsize", type=int, default=16, help="guest RAM in MB (default 16)")

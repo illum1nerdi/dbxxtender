@@ -12,6 +12,7 @@ register and stop reports name the symbol at the program counter.
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -86,6 +87,27 @@ class Target:
         where = self.runtime(self.resolve(address)) if space == "linear" else self.resolve(address)
         self.client.write_memory(self.session_id, maker(where), data)
 
+    # ---- input ---------------------------------------------------------------------------
+
+    def keyboard_supported(self) -> bool:
+        """Whether this DOSBox-X build has the agent's input.keyboard method."""
+        capabilities = self.client.capabilities()
+        return bool((capabilities.get("input") or {}).get("keyboard"))
+
+    def send_keys(self, events: list[dict[str, Any]]) -> int:
+        """Queue keyboard events (see dbxxtender.keys); returns the emulated ms of the last one.
+
+        The keys arrive in emulated time once the program runs, counted from this call.
+        """
+        from . import keys  # noqa: PLC0415
+
+        if len(events) > keys.MAX_EVENTS:
+            raise ValueError(f"at most {keys.MAX_EVENTS} key events per call")
+        if not self.keyboard_supported():
+            raise RuntimeError("this DOSBox-X build has no keyboard input (agent method input.keyboard)")
+        result = self.client.call("input.keyboard", {"session_id": self.session_id, "events": list(events)})
+        return int(result["scheduled_ms"])
+
     # ---- breakpoints ---------------------------------------------------------------------
 
     def add_breakpoint(self, address: Any, once: bool = False) -> str:
@@ -138,7 +160,13 @@ class Target:
     def run(self, timeout_ms: int) -> dict[str, Any]:
         """Continue until a breakpoint or exit, or pause after timeout_ms."""
         op = self.client.continue_(self.session_id)
-        result = self.client.wait(self.session_id, op.id, timeout_ms=timeout_ms)
+        # Wait in slices: one agent wait longer than the client's request timeout drops the connection.
+        deadline = time.monotonic() + timeout_ms / 1000
+        while True:
+            left = max(0, int((deadline - time.monotonic()) * 1000))
+            result = self.client.wait(self.session_id, op.id, timeout_ms=min(left, 2000))
+            if not result.running or left <= 2000:
+                break
         if result.running:
             pause = self.client.pause(self.session_id)
             result = self.client.wait(self.session_id, pause.id, timeout_ms=5000)

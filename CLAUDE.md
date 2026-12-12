@@ -27,7 +27,8 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
   `python3 tests/ghidra/test_ghidra.py <tree> <ghidra dir>` (`scripts/get_ghidra.py` fetches Ghidra and builds the LE loader; Java 21).
 - `dbxxtender/le.py` parses LE files and locates their objects in RAM; `dbxxtender/leload.py` runs an LE
   program to its entry point (scout run in one DOSBox-X instance, real run in a fresh one: stopping a
-  session inside an extender can crash the emulator).
+  session inside an extender can crash the emulator); the entry breakpoint's selector must read base 0 at the IVT and BIOS
+  area too, since an extender's file buffer holds a second copy of the code: `tests/le/test_selector.py`).
 - `dbxxtender/target.py` wraps one session in linear addresses; `dbxxtender/mcp_server.py` is the
   stdio MCP server built on it (stdlib only).
 - `dbxxtender/snapshot.py`: RAM snapshots (.dbxsnap, or DOSBox-X .sav) and layout-aware diffs.
@@ -45,4 +46,9 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
 - `dbxxtender/mz.py`: real-mode MZ programs as a one-object map (static image at 0x10000 = Ghidra's MZ
   loader; Watcom 16-bit maps are `SSSS:OOOO`); `--mz` in the CLI, `mz: true` in MCP. `python3 tests/formats/test_formats.py
   <tree>` covers MZ and DOS/32A. Open Watcom's `lib286/` is needed for the 16-bit program.
+- `dbxxtender/keys.py`: key specs to events for the agent's `input.keyboard` (not in a DOSBox-X release yet;
+  CI job `input` builds the branch from the owner's dosbox-x fork); `--keys` in the CLI, `dos_keys` in MCP,
+  `Target.send_keys`. `python3 tests/input/test_input.py [<tree>]` (no tree: offline spec checks only).
+- `Target.run` waits in 2-second slices: one agent `execution.wait` longer than the client's request
+  timeout drops the connection and leaves the program running.
 - `ROADMAP.md` is the plan; update its tables when an item lands.

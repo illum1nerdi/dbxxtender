@@ -68,6 +68,12 @@ jobs:
       - name: State dump format test (offline)
         run: python3 tests/state/test_state.py
 
+      - name: Key spec test (offline)
+        run: python3 tests/input/test_input.py
+
+      - name: LE entry selector probe test (offline)
+        run: python3 tests/le/test_selector.py
+
       - name: LE program test (object map, gdb with static addresses)
         run: python3 tests/le/test_le.py .dosbox-x
 
@@ -92,6 +98,42 @@ jobs:
 
       - name: Ghidra test (headless import agrees with the adapter)
         run: python3 tests/ghidra/test_ghidra.py .dosbox-x .ghidra/ghidra_12.1.3_PUBLIC
+
+  # Keyboard input needs the agent's input.keyboard method, which is not in a DOSBox-X release yet:
+  # build the branch that adds it (proposed upstream to main-ai) until a release has it.
+  input:
+    runs-on: ubuntu-24.04
+    env:
+      INPUT_REPO: https://github.com/${{ github.repository_owner }}/dosbox-x.git
+      INPUT_REF: claude/agent-keyboard-input
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            build-essential autoconf automake libtool pkg-config nasm \
+            libsdl2-dev libsdl2-net-dev libpng-dev zlib1g-dev libpcap-dev \
+            libfreetype-dev libasound2-dev libxkbfile-dev libxrandr-dev libslirp-dev
+
+      - name: Resolve the DOSBox-X input branch
+        id: ref
+        run: echo "sha=$(git ls-remote "$INPUT_REPO" "refs/heads/$INPUT_REF" | cut -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache DOSBox-X build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: .dosbox-x-input
+          key: dosbox-x-input-${{ runner.os }}-${{ steps.ref.outputs.sha }}-${{ hashFiles('scripts/build_dosbox.sh') }}
+
+      - name: Build DOSBox-X with keyboard input
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/build_dosbox.sh .dosbox-x-input "$INPUT_REF" "$INPUT_REPO"
+
+      - name: Keyboard input test (API, CLI, MCP)
+        run: python3 tests/input/test_input.py .dosbox-x-input
 
   windows:
     runs-on: windows-2022
@@ -160,6 +202,12 @@ jobs:
 
       - name: State dump format test (offline)
         run: python tests/state/test_state.py
+
+      - name: Key spec test (offline)
+        run: python tests/input/test_input.py
+
+      - name: LE entry selector probe test (offline)
+        run: python tests/le/test_selector.py
 
       - name: LE program test (object map, gdb with static addresses)
         run: python tests/le/test_le.py .dosbox-x
