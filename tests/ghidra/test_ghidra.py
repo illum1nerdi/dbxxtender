@@ -10,6 +10,9 @@ runs the same program to its entry point, and gdb reads the same addresses throu
 byte must match, except fixup sites, where Ghidra holds the value relocated to the static bases
 and the guest holds it relocated to the runtime bases: there the adapter's object map must turn
 one into the other.
+
+Coverage: the adapter records a trace (`dbxxtender trace --le`) and MarkCoverage.java, run in the
+same Ghidra pass, must report the functions the trace ran as covered and an uncalled one as not.
 """
 from __future__ import annotations
 
@@ -40,7 +43,19 @@ def check(name: str, ok: bool, detail: str = "") -> None:
         failures.append(name)
 
 
-def run_ghidra(exe: Path, work: Path, addresses: list[int], symbol_file: Path) -> str:
+def run_trace(runtime: Path, work: Path) -> Path:
+    out = work / "trace.json"
+    result = subprocess.run(
+        [sys.executable, "-m", "dbxxtender", "trace", "--dosbox-tree", str(TREE), "--dir", str(runtime),
+         "--program", "LE32.EXE", "--le", "--symbols", str(runtime / "LE32.MAP"), "--start", "tick_",
+         "--instructions", "500", "--out", str(out)],
+        cwd=str(REPO), capture_output=True, text=True, timeout=600, env=dict(os.environ, PYTHONPATH=str(REPO)))
+    print(result.stdout + result.stderr, flush=True)
+    return out
+
+
+def run_ghidra(exe: Path, work: Path, addresses: list[int], symbol_file: Path, trace_file: Path,
+               coverage_file: Path) -> str:
     project = work / "ghidra-project"
     project.mkdir()
     headless = GHIDRA / "support" / ("analyzeHeadless.bat" if os.name == "nt" else "analyzeHeadless")
@@ -53,7 +68,8 @@ def run_ghidra(exe: Path, work: Path, addresses: list[int], symbol_file: Path) -
         [str(headless), str(project), "dbxx", "-import", str(exe), "-loader", "LeLoader",
          "-scriptPath", str(scripts),
          "-postScript", "DumpLayout.java", *[f"{a:x}" for a in addresses],
-         "-postScript", "ExportSymbols.java", str(symbol_file), "-deleteProject"],
+         "-postScript", "ExportSymbols.java", str(symbol_file),
+         "-postScript", "MarkCoverage.java", str(trace_file), str(coverage_file), "-deleteProject"],
         capture_output=True, text=True, timeout=900)
     output = result.stdout + result.stderr
     lines = [line for line in output.splitlines() if "DBXX " in line]
@@ -130,8 +146,10 @@ def main() -> int:
     image = le.parse(exe)
     addresses = [syms["entry"], syms["tick_"], syms["main_"], syms["_marker"]]
 
-    symbol_file = work / "ghidra.sym"
-    ghidra = run_ghidra(exe, work, addresses, symbol_file)
+    symbol_file, coverage_file = work / "ghidra.sym", work / "coverage.txt"
+    trace_file = run_trace(runtime, work)
+    check("trace for the coverage check", trace_file.exists())
+    ghidra = run_ghidra(exe, work, addresses, symbol_file, trace_file, coverage_file)
     blocks = {m.group(1): int(m.group(2), 16) for m in re.finditer(r"DBXX BLOCK (\S+) ([0-9a-f]+) ", ghidra)}
     for obj in image.objects:
         name = f".object{obj.index}"
@@ -150,6 +168,21 @@ def main() -> int:
         tick_name = exported.describe(addresses[1])
         check("exported symbols name tick() and resolve back", tick_name is not None
               and exported.resolve(tick_name) == addresses[1], str(tick_name))
+
+    coverage = {}
+    if coverage_file.exists():
+        for line in coverage_file.read_text().splitlines():
+            address, _name, hit, total, executions = line.split()
+            coverage[int(address, 16)] = (int(hit), int(total), int(executions))
+    for name in ("tick_", "main_"):
+        hit, total, executions = coverage.get(syms[name], (0, 0, 0))
+        check(f"MarkCoverage.java marks {name} covered", hit > 0 and executions > 0,
+              f"{hit}/{total} instructions, {executions} executions")
+    # The trace starts at tick_, after the entry function ran: it must stay uncovered.
+    check("MarkCoverage.java leaves a function the trace did not run uncovered",
+          syms["entry"] in coverage and coverage[syms["entry"]][0] == 0, str(coverage.get(syms["entry"])))
+    check("MarkCoverage.java's summary counts executed functions",
+          re.search(r"DBXX COVERAGE [1-9]\d* of \d+ functions", ghidra) is not None)
 
     gdb_out, object_map = run_gdb(runtime, work, addresses)
     check("adapter reports the object map", len(object_map.placements) == len(image.objects))

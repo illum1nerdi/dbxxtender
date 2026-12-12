@@ -105,6 +105,19 @@ class DosDebugServer:
                          "symbols": {"type": "string", "description": "symbol file to name changed "
                                      "ranges (default: the one given to dos_start)"}}, ["a", "b"]),
                 self.diff),
+            "dos_trace": (
+                "Run for up to `instructions` instructions recording every executed address (stops early at "
+                "a breakpoint or exit). Returns per-function coverage (with symbols), the hottest addresses "
+                "and call edges; `path` writes the full JSON (load it in Ghidra with MarkCoverage.java).",
+                _schema({"instructions": {"type": "integer"},
+                         "ranges": {"type": "array", "items": {"type": "string"},
+                                    "description": "only keep addresses in 'START:END' or 'START+LENGTH'"},
+                         "path": {"type": "string", "description": "write the trace JSON here"},
+                         "events": {"type": "boolean", "description": "include every address in order in "
+                                    "the JSON file"},
+                         "top": {"type": "integer", "description": "how many addresses and calls to "
+                                 "return (default 20)"}}, ["instructions"]),
+                self.trace),
             "dos_symbol": (
                 "Look up a symbol name (returns its address) or an address (returns the symbol and offset).",
                 _schema({"query": ADDRESS}, ["query"]), self.symbol),
@@ -153,6 +166,29 @@ class DosDebugServer:
             raise RuntimeError("no symbol file loaded: pass symbols to dos_start")
         address = t.resolve(a["query"])
         return {"address": address, "symbol": t.name(address)}
+
+    def trace(self, a: dict[str, Any]) -> Any:
+        from . import trace as tracemod  # noqa: PLC0415
+
+        t = self._t()
+        ranges = tracemod.parse_ranges(a.get("ranges", []), t.resolve)
+        result = tracemod.record(t, int(a["instructions"]), ranges, keep_events=bool(a.get("events")))
+        if a.get("path"):
+            result.save(a["path"], t.symbols)
+        data = result.to_json(t.symbols)
+        top = int(a.get("top", 20))
+        summary: dict[str, Any] = {
+            "instructions": result.instructions, "stop": result.stop,
+            "distinct_addresses": len(result.counts), "outside_ranges": result.outside,
+            "unresolved": sum(result.unresolved.values()),
+            "hottest": sorted(data["addresses"], key=lambda e: -e["count"])[:top],
+            "calls": sorted(data["calls"], key=lambda e: -e["count"])[:top],
+        }
+        if "functions" in data:
+            summary["functions"] = data["functions"]
+        if a.get("path"):
+            summary["path"] = a["path"]
+        return summary
 
     def read_memory(self, a: dict[str, Any]) -> Any:
         t = self._t()

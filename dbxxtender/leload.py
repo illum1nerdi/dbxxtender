@@ -89,6 +89,20 @@ def _selector_base(client: Any, memory_address: Any, session_id: str, memory: by
     return (cs, hits[0] - eip) if len(hits) == 1 else None
 
 
+def _watch_site(le_file: lemod.LeFile, object_map: lemod.ObjectMap, ram: bytes) -> tuple[int, int] | None:
+    """A fixup site in the entry object whose byte in RAM differs from the file's: proof that the
+    located copy is the relocated program, and the byte the real run waits on. None when the
+    copy found is still unrelocated (for example the extender's load buffer)."""
+    obj = le_file.objects[le_file.entry_object - 1]
+    placement = object_map.placements[le_file.entry_object - 1]
+    for n, (page, mask) in enumerate(zip(obj.pages, obj.fixup_mask)):
+        for i, masked in enumerate(mask):
+            linear = placement.runtime + n * le_file.page_size + i
+            if masked and ram[linear] != page[i]:
+                return linear, ram[linear]
+    return None
+
+
 def _scout(box: Any, program: str, arguments: list[str], le_file: lemod.LeFile,
            memory_size: int, timeout_s: float) -> tuple[lemod.ObjectMap, int, int, bytes]:
     client, memory_address = box.client, box.agent.MemoryAddress
@@ -105,6 +119,9 @@ def _scout(box: Any, program: str, arguments: list[str], le_file: lemod.LeFile,
                 object_map = lemod.locate(le_file, snap.memory)
             except LookupError as error:
                 last_error = error
+                continue
+            if _watch_site(le_file, object_map, snap.memory) is None:
+                last_error = LookupError("only an unrelocated copy of the entry object is in memory")
                 continue
             if client.get_registers(session.id).cpu_mode != "protected":
                 continue
@@ -127,18 +144,7 @@ def run_to_entry(make_box: Callable[[], Any], program: str, arguments: list[str]
                                                 memory_size, timeout_s)
     entry = object_map.to_runtime(le_file.entry_static)
 
-    # A fixup site in the entry object whose relocated value differs from the file's.
-    obj = le_file.objects[le_file.entry_object - 1]
-    placement = object_map.placements[le_file.entry_object - 1]
-    site = None
-    for n, (page, mask) in enumerate(zip(obj.pages, obj.fixup_mask)):
-        for i, masked in enumerate(mask):
-            linear = placement.runtime + n * le_file.page_size + i
-            if masked and scout_ram[linear] != page[i]:
-                site = (linear, scout_ram[linear])
-                break
-        if site:
-            break
+    site = _watch_site(le_file, object_map, scout_ram)
     if site is None:
         raise LookupError("the entry object has no relocated byte to watch")
 
