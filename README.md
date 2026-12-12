@@ -142,6 +142,12 @@ static listing:
 python3 -m dbxxtender gdb --dosbox-tree .dosbox-x --dir ./runtime --program PROG.EXE --le
 ```
 
+With a DOSBox-X build that has the agent's interrupt breakpoints (proposed upstream), one instance
+is enough: an interrupt breakpoint on INT 21h AH=3Eh stops the CPU each time the extender closes a
+file. At the first close where the relocated objects are in memory, an execution breakpoint goes on
+the entry point. This also handles extenders that load the program somewhere different on every
+run, such as PMODE/W. Without interrupt breakpoints, it takes two runs:
+
 1. A scouting run lets the program go, pauses it now and then, and finds every object in RAM by
    matching the file's pages while ignoring the bytes the fixups rewrite. It also learns the
    program's code selector.
@@ -451,6 +457,9 @@ test below on each push to main and each pull request, on both Ubuntu and Window
   them in order with their callers and results (matching what the program stored), honour AH filters,
   and work through the CLI and MCP; the LE program under DOS/4GW must show DPMI calls and DOS calls in
   both modes. The recorder's logic is also tested offline against a scripted fake target.
+- **Single-instance LE entry** (job `input`): the LE program linked for DOS/4GW, DOS/32A and PMODE/W
+  must stop at its entry point in one instance, hit a breakpoint and read data by symbol; the CLI must
+  start the PMODE/W program with `--le`.
 - **Record and replay** (job `input`): `tests/programs/replay.asm` logs timer ticks, keys and mouse
   motion against its own loop counter and reads the RTC; a recording with input must replay to
   byte-identical RAM twice, a recording with one key moved 30 ms must be caught, and MCP must save
