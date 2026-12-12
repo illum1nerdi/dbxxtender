@@ -1,0 +1,163 @@
+"""Ghidra test: Ghidra's static view of an LE program and the adapter's `--le` view agree.
+
+Usage: python3 tests/ghidra/test_ghidra.py <dosbox-x tree> <ghidra install dir>
+Needs Open Watcom (see tests/le/test_le.py), gdb (or $GDB), Java 21, and a Ghidra with the LE
+loader (scripts/get_ghidra.py prints the install dir). Exit code 0 means every check passed.
+
+Ghidra imports the test program headless with `-loader LeLoader` and a script (DumpLayout.java)
+reports its memory blocks, the functions it found and the bytes at a few addresses. The adapter
+runs the same program to its entry point, and gdb reads the same addresses through it. Every
+byte must match, except fixup sites, where Ghidra holds the value relocated to the static bases
+and the guest holds it relocated to the runtime bases: there the adapter's object map must turn
+one into the other.
+"""
+from __future__ import annotations
+
+import os
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "tests" / "programs"))
+from build_le import build  # noqa: E402
+from dbxxtender import le  # noqa: E402
+
+TREE = Path(sys.argv[1]).resolve()
+GHIDRA = Path(sys.argv[2]).resolve()
+failures: list[str] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    print(("PASS " if ok else "FAIL ") + name + (f"  ({detail})" if detail else ""), flush=True)
+    if not ok:
+        failures.append(name)
+
+
+def run_ghidra(exe: Path, work: Path, addresses: list[int]) -> str:
+    project = work / "ghidra-project"
+    project.mkdir()
+    headless = GHIDRA / "support" / ("analyzeHeadless.bat" if os.name == "nt" else "analyzeHeadless")
+    result = subprocess.run(
+        [str(headless), str(project), "dbxx", "-import", str(exe), "-loader", "LeLoader",
+         "-scriptPath", str(Path(__file__).parent), "-postScript", "DumpLayout.java",
+         *[f"{a:x}" for a in addresses], "-deleteProject"],
+        capture_output=True, text=True, timeout=900)
+    output = result.stdout + result.stderr
+    lines = [line for line in output.splitlines() if "DBXX " in line]
+    print("\n".join(lines), flush=True)
+    if result.returncode != 0 or not lines:
+        print(output[-4000:], flush=True)
+    return "\n".join(lines)
+
+
+def run_gdb(runtime: Path, work: Path, addresses: list[int]) -> tuple[str, le.ObjectMap]:
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "dbxxtender", "gdb", "--dosbox-tree", str(TREE), "--dir", str(runtime),
+         "--program", "LE32.EXE", "--le", "--port", "0"],
+        cwd=str(REPO), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        env=dict(os.environ, PYTHONPATH=str(REPO)))
+    object_map, port = le.ObjectMap(), None
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        line = proc.stdout.readline()
+        if not line:
+            break
+        print("adapter:", line.rstrip(), flush=True)
+        match = re.search(r"object (\d+): static (0x[0-9a-f]+) size (0x[0-9a-f]+) -> runtime (0x[0-9a-f]+)", line)
+        if match:
+            n, static, size, runtime_base = (int(x, 0) for x in match.groups())
+            object_map.placements.append(le.Placement(n, static, runtime_base, size))
+        match = re.search(r"gdb remote on [\d.]+:(\d+)", line)
+        if match:
+            port = int(match.group(1))
+            break
+    if port is None:
+        proc.kill()
+        return "", object_map
+    script = work / "read.gdb"
+    script.write_text("set pagination off\nset confirm off\n"
+                      f"target remote 127.0.0.1:{port}\n"
+                      + "".join(f"x/16xb {a:#x}\n" for a in addresses) + "kill\n")
+    result = subprocess.run([os.environ.get("GDB", "gdb"), "-batch", "-nx", "-x", str(script)],
+                            capture_output=True, text=True, timeout=180)
+    try:
+        proc.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+    print(result.stdout + result.stderr, flush=True)
+    return result.stdout, object_map
+
+
+def gdb_bytes(output: str, address: int) -> bytes | None:
+    values = []
+    for line in output.splitlines():
+        match = re.match(r"\s*0x([0-9a-f]+)[^:]*:\s*(.*)", line)
+        if match:
+            start = int(match.group(1), 16)
+            if address <= start < address + 16:
+                values.extend(int(v, 16) for v in re.findall(r"0x([0-9a-f]{2})\b", match.group(2)))
+    return bytes(values) if len(values) == 16 else None
+
+
+def mask_window(image: le.LeFile, address: int) -> bytearray:
+    for obj in image.objects:
+        offset = address - obj.base
+        if 0 <= offset < len(obj.pages) * image.page_size:
+            flat = bytearray().join(obj.fixup_mask)
+            return flat[offset:offset + 16]
+    return bytearray(16)
+
+
+def main() -> int:
+    work = Path(tempfile.mkdtemp(prefix="dbxx-ghidra-"))
+    runtime = work / "runtime"
+    symbols = build(runtime)
+    exe = runtime / "LE32.EXE"
+    image = le.parse(exe)
+    addresses = [symbols["entry"], symbols["tick_"], symbols["main_"], symbols["_marker"]]
+
+    ghidra = run_ghidra(exe, work, addresses)
+    blocks = {m.group(1): int(m.group(2), 16) for m in re.finditer(r"DBXX BLOCK (\S+) ([0-9a-f]+) ", ghidra)}
+    for obj in image.objects:
+        name = f".object{obj.index}"
+        check(f"Ghidra places {name} at its relocation base", blocks.get(name) == obj.base,
+              f"{blocks.get(name, 0):#x} vs {obj.base:#x}")
+    funcs = dict(re.findall(r"DBXX FUNC ([0-9a-f]+) (\S+)", ghidra))
+    check("Ghidra finds a function at the LE entry point", funcs.get(f"{symbols['entry']:x}", "-") != "-")
+    check("Ghidra finds tick() at its static address", funcs.get(f"{symbols['tick_']:x}", "-") != "-")
+    ghidra_bytes = {int(a, 16): bytes.fromhex(h) for a, h in re.findall(r"DBXX BYTES ([0-9a-f]+) ([0-9a-f]{32})", ghidra)}
+
+    gdb_out, object_map = run_gdb(runtime, work, addresses)
+    check("adapter reports the object map", len(object_map.placements) == len(image.objects))
+    for address in addresses:
+        static, live = ghidra_bytes.get(address), gdb_bytes(gdb_out, address)
+        if static is None or live is None:
+            check(f"bytes at {address:#x} from both sides", False, f"ghidra={static} gdb={live}")
+            continue
+        mask = mask_window(image, address)
+        plain = all(static[i] == live[i] for i in range(16) if not mask[i])
+        relocated, i = True, 0
+        while i < 16:
+            if mask[i] and i + 4 <= 16 and all(mask[i:i + 4]):
+                ghidra_value = struct.unpack_from("<I", static, i)[0]
+                live_value = struct.unpack_from("<I", live, i)[0]
+                relocated &= object_map.to_runtime(ghidra_value) == live_value
+                i += 4
+            else:
+                i += 1
+        check(f"Ghidra and the adapter agree at {address:#x}", plain and relocated,
+              f"ghidra {static.hex()} / live {live.hex()}")
+
+    print("RESULT:", "OK" if not failures else "FAILED " + ", ".join(failures))
+    return 0 if not failures else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

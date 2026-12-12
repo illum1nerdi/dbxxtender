@@ -59,6 +59,25 @@ jobs:
       - name: LE program test (object map, gdb with static addresses)
         run: python3 tests/le/test_le.py .dosbox-x
 
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Cache Ghidra with the LE loader
+        id: ghidra
+        uses: actions/cache@v4
+        with:
+          path: .ghidra
+          key: ghidra-${{ runner.os }}-${{ hashFiles('scripts/get_ghidra.py') }}
+
+      - name: Fetch Ghidra and build the LE loader
+        if: steps.ghidra.outputs.cache-hit != 'true'
+        run: python3 scripts/get_ghidra.py .ghidra
+
+      - name: Ghidra test (headless import agrees with the adapter)
+        run: python3 tests/ghidra/test_ghidra.py .dosbox-x .ghidra/ghidra_12.1.3_PUBLIC
+
   windows:
     runs-on: windows-2022
     env:
@@ -117,3 +136,22 @@ jobs:
 
       - name: LE program test (object map, gdb with static addresses)
         run: python tests/le/test_le.py .dosbox-x
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Cache Ghidra with the LE loader
+        id: ghidra
+        uses: actions/cache@v4
+        with:
+          path: .ghidra
+          key: ghidra-${{ runner.os }}-${{ hashFiles('scripts/get_ghidra.py') }}
+
+      - name: Fetch Ghidra and build the LE loader
+        if: steps.ghidra.outputs.cache-hit != 'true'
+        run: python scripts/get_ghidra.py .ghidra
+
+      - name: Ghidra test (headless import agrees with the adapter)
+        run: python tests/ghidra/test_ghidra.py .dosbox-x .ghidra/ghidra_12.1.3_PUBLIC
