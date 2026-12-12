@@ -44,14 +44,49 @@ def _pause(client: Any, session_id: str) -> Any:
             return result.session
 
 
-def _wait_stop(client: Any, session_id: str, op_id: str, timeout_s: float) -> Any:
+def _wait_stop(client: Any, session_id: str, op_id: str, timeout_s: float, what: str) -> Any:
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         result = client.wait(session_id, op_id, timeout_ms=500)
         if not result.running:
             return result.session
     _pause(client, session_id)
-    raise TimeoutError("the program did not stop where expected")
+    regs = client.get_registers(session_id)
+    raise TimeoutError(f"no stop at {what} within {timeout_s:.0f}s (paused at {regs.segments['cs']}:"
+                       f"{regs.instruction_pointer}, {regs.cpu_mode} mode)")
+
+
+def _flat_selector(client: Any, memory_address: Any, session_id: str, linear: int,
+                   preferred: list[int]) -> int | None:
+    """A selector whose base is 0 and whose limit covers `linear`, found by reading through it."""
+    want = client.read_memory(session_id, memory_address.linear(linear), 16).data
+    regs = client.get_registers(session_id)
+    current = [_h(regs.segments[name]) for name in ("cs", "ds", "es", "ss", "fs", "gs")]
+    seen: set[int] = set()
+    for selector in [*preferred, *current, *range(8, 0x1000, 8)]:
+        if selector in seen or selector < 8:
+            continue
+        seen.add(selector)
+        try:
+            got = client.read_memory(session_id, memory_address.segmented(selector, linear), 16).data
+        except Exception:  # noqa: BLE001 - invalid selector or beyond its limit
+            continue
+        if got == want:
+            return selector
+    return None
+
+
+def _selector_base(client: Any, memory_address: Any, session_id: str, memory: bytes) -> tuple[int, int] | None:
+    """(cs, linear base of cs) for the current instruction, found by locating the bytes at cs:eip
+    in a RAM image. None when they are not unique."""
+    regs = client.get_registers(session_id)
+    cs, eip = _h(regs.segments["cs"]), _h(regs.instruction_pointer)
+    code = client.read_memory(session_id, memory_address.segmented(cs, eip), 32).data
+    hits, pos = [], memory.find(code)
+    while pos >= 0 and len(hits) < 2:
+        hits.append(pos)
+        pos = memory.find(code, pos + 1)
+    return (cs, hits[0] - eip) if len(hits) == 1 else None
 
 
 def _scout(box: Any, program: str, arguments: list[str], le_file: lemod.LeFile,
@@ -71,18 +106,12 @@ def _scout(box: Any, program: str, arguments: list[str], le_file: lemod.LeFile,
             except LookupError as error:
                 last_error = error
                 continue
-            regs = client.get_registers(session.id)
-            if regs.cpu_mode != "protected":
+            if client.get_registers(session.id).cpu_mode != "protected":
                 continue
-            cs, eip = _h(regs.segments["cs"]), _h(regs.instruction_pointer)
-            code = client.read_memory(session.id, memory_address.segmented(cs, eip), 32).data
-            hits, pos = [], snap.memory.find(code)
-            while pos >= 0 and len(hits) < 2:
-                hits.append(pos)
-                pos = snap.memory.find(code, pos + 1)
-            if len(hits) != 1:
+            found = _selector_base(client, memory_address, session.id, snap.memory)
+            if found is None:
                 continue
-            return object_map, cs, hits[0] - eip, snap.memory
+            return object_map, found[0], found[1], snap.memory
         raise TimeoutError(f"could not locate the program's objects within {timeout_s:.0f}s: {last_error}")
     finally:
         box.close()
@@ -130,7 +159,7 @@ def _real_run(box: Any, program: str, arguments: list[str], le_file: lemod.LeFil
     watch = client.create_breakpoint(session.id, "memory_change", memory_address.linear(site[0]))
     for _ in range(16):
         op = client.continue_(session.id)
-        _wait_stop(client, session.id, op.id, timeout_s)
+        _wait_stop(client, session.id, op.id, timeout_s, "the relocated byte")
         value = client.read_memory(session.id, memory_address.linear(site[0]), 1).data[0]
         regs = client.get_registers(session.id)
         if value == site[1] and regs.cpu_mode == "protected":
@@ -139,9 +168,16 @@ def _real_run(box: Any, program: str, arguments: list[str], le_file: lemod.LeFil
         raise TimeoutError("never saw the extender relocate the program")
     client.delete_breakpoint(session.id, watch.id)
 
-    bp = client.create_execution_breakpoint(session.id, cs, (entry - cs_base) & 0xFFFFFFFF)
+    # The agent turns an execution breakpoint into a physical address when it is created, through
+    # the selector's descriptor at that moment (and it refuses offsets beyond the limit). The
+    # program's own selector may not exist yet, so pick a selector that maps the entry point
+    # 1:1 right now; any will do, since only the resulting address is kept.
+    selector = _flat_selector(client, memory_address, session.id, entry, [cs])
+    if selector is None:
+        raise RuntimeError("no protected-mode selector maps the entry point yet")
+    bp = client.create_execution_breakpoint(session.id, selector, entry)
     op = client.continue_(session.id)
-    session = _wait_stop(client, session.id, op.id, timeout_s)
+    session = _wait_stop(client, session.id, op.id, timeout_s, "the LE entry point")
     client.delete_breakpoint(session.id, bp.id)
     regs = client.get_registers(session.id)
     pc = (cs_base + _h(regs.instruction_pointer)) & 0xFFFFFFFF
