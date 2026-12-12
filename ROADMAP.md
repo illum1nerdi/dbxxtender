@@ -93,6 +93,7 @@ Snapshots, diffs and the MCP server are done (see above).
 | Scripted keyboard input (`input.keyboard`) | Reach program states without a person (phase 3) | branch ready, PR to open |
 | Scripted mouse input (`input.mouse`) | The same for mouse-driven programs | branch ready, PR to open (stacked on keyboard) |
 | Save state and load state as agent methods (`state.save`, `state.load`), RTC kept in save states | `debugger.execute_command` allows only HELP, CPU and PIC, so `SAVESTATE` is unreachable; record/replay | branch ready, PR to open (stacked on mouse) |
+| C: mount at the first `session.start` | Occasionally fails with "Configured C drive mount did not become active" on CI runners although the shell is ready; the launcher retries | not started |
 | Stepping into a BIOS callback | `execution.step` into INT 1Ah (a callback) times out and the agent stops answering | not started |
 | Interrupt breakpoints (`breakpoints.create` kind `interrupt`, optional AH/AL) | DOS and DPMI call logs: stop before `INT n` with the caller's registers, in any CPU mode | branch ready, PR to open (stacked on save state) |
 | Execution breakpoints by linear address | Today they need CS:offset, so the adapter assumes the CS base in protected mode | not started |

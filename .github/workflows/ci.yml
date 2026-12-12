@@ -77,6 +77,9 @@ jobs:
       - name: Screen renderer test (offline)
         run: python3 tests/video/test_video.py
 
+      - name: Launcher retry test (offline)
+        run: python3 tests/launcher/test_retry.py
+
       - name: LE entry selector probe test (offline)
         run: python3 tests/le/test_selector.py
 
@@ -241,6 +244,9 @@ jobs:
 
       - name: Screen renderer test (offline)
         run: python tests/video/test_video.py
+
+      - name: Launcher retry test (offline)
+        run: python tests/launcher/test_retry.py
 
       - name: LE entry selector probe test (offline)
         run: python tests/le/test_selector.py

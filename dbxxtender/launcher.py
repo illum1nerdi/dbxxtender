@@ -120,7 +120,28 @@ class HeadlessDosbox:
                     raise TimeoutError(f"agent at {endpoint} did not answer: {error}; "
                                        f"see {self.scratch}/dosbox.log") from error
                 time.sleep(0.2)
+        self._retry_start()
         return self
+
+    def _retry_start(self) -> None:
+        """Make client.start retry when the agent's one-time MOUNT of C: does not take.
+
+        Now and then (seen on CI runners, not reproduced locally) the first session.start fails with
+        "Configured C drive mount did not become active" although the shell is ready; the agent fails
+        before it starts anything, so trying again a moment later is safe, and it then succeeds."""
+        original = self.client.start
+
+        def start(*args: Any, **kwargs: Any) -> Any:
+            for attempt in range(4):
+                try:
+                    return original(*args, **kwargs)
+                except Exception as error:  # noqa: BLE001 - only the mount failure is retried
+                    if "did not become active" not in str(error) or attempt == 3:
+                        raise
+                    time.sleep(0.5)
+            raise AssertionError("unreachable")
+
+        self.client.start = start
 
     def close(self) -> None:
         if self.client is not None:
