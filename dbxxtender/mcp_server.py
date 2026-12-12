@@ -162,6 +162,15 @@ class DosDebugServer:
                          "ignore": {"type": "array", "items": {"type": "string"},
                                     "description": "name patterns to skip"}}, ["a", "b"]),
                 self.compare_state),
+            "dos_keys": (
+                "Queue keyboard input; it arrives in emulated time once the program runs (dos_run, "
+                "dos_run_until, ...). Give `keys` (a spec: names like enter f1 lctrl+c, \"quoted text\", "
+                "wait:MS, gap:MS, hold:MS), `text` (ASCII on a US layout) or raw `events`. Needs a "
+                "DOSBox-X build with the agent's input.keyboard.",
+                _schema({"keys": {"type": "string"}, "text": {"type": "string"},
+                         "events": {"type": "array", "items": {"type": "object"},
+                                    "description": "{key, action: press|release|tap, delay_ms, hold_ms}"}}),
+                self.send_keys),
             "dos_symbol": (
                 "Look up a symbol name (returns its address) or an address (returns the symbol and offset).",
                 _schema({"query": ADDRESS}, ["query"]), self.symbol),
@@ -211,6 +220,20 @@ class DosDebugServer:
         if table is not None:
             result["symbols_loaded"] = len(table)
         return result
+
+    def send_keys(self, a: dict[str, Any]) -> Any:
+        from . import keys  # noqa: PLC0415
+
+        given = [name for name in ("keys", "text", "events") if a.get(name)]
+        if len(given) != 1:
+            raise ValueError("give exactly one of keys, text or events")
+        if "keys" in given:
+            events = keys.parse(a["keys"])
+        elif "text" in given:
+            events = keys.text_events(a["text"])
+        else:
+            events = list(a["events"])
+        return {"queued": len(events), "scheduled_ms": self._t().send_keys(events)}
 
     def symbol(self, a: dict[str, Any]) -> Any:
         t = self._t()

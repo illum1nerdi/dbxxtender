@@ -26,6 +26,7 @@ it; it drives a stock upstream build. What it adds:
 | MCP server | Lets Claude Code and other agents call the debugger as tools | done |
 | State tooling | RAM snapshots (live, from gdb, or from DOSBox-X `.sav` files) and layout-aware diffs | done; framebuffer capture planned |
 | Symbols and traces | Ghidra symbol exports and Watcom maps; executed-address traces with call edges and per-function coverage, marked back in Ghidra | done |
+| Keyboard input | Scripted key presses in emulated time, so a program reaches the same states on every run | done; needs a DOSBox-X build with the agent's `input.keyboard` (proposed upstream) |
 
 It is meant for any DOS program: typical uses are checking a decompilation or a ground-up rebuild
 against the original `.exe`, finding which code writes a piece of state, and capturing program state
@@ -310,6 +311,25 @@ A spec file has `value NAME ADDRESS TYPE [COUNT]` and `struct NAME BASE LAYOUT [
 picks the moment by a condition over the spec's names instead. `compare` exits 1 when the files
 differ and prints JSON with `--json`.
 
+### 7a. Type on the program's keyboard
+
+With a DOSBox-X build whose agent has `input.keyboard` (proposed upstream to `main-ai`; build it
+with `scripts/build_dosbox.sh .dosbox-x-input claude/agent-keyboard-input <fork url>` until a release
+has it), every command that runs a program takes `--keys`, and the MCP server has `dos_keys`:
+
+```sh
+python3 -m dbxxtender until --dosbox-tree .dosbox-x-input --dir ./runtime --program GAME.EXE \
+    --symbols game.sym --keys 'enter wait:2000 "new game" enter' --watch level:u8 --until 'level == 2'
+```
+
+A key spec is a list of items: a key name taps it (`enter`, `f1`, `kp5`, `lshift`, `a`), `ctrl+c`
+is a chord, `+name`/`-name` press or release only, `"text"` types ASCII on a US layout, `wait:MS`
+waits, and `gap:MS`/`hold:MS` set the delay between items and how long taps hold (50 ms each by
+default). The keys are queued when the program reaches its start point (`--start` or the entry
+point) and arrive in **emulated** time as it runs, at the keyboard controller: the program sees
+real scancodes through port 0x60, its own INT 9 handler and the BIOS buffer. From Python:
+`dbxxtender.keys.parse()` and `Target.send_keys()`.
+
 ### 8. Let an AI agent debug through MCP
 
 `python3 -m dbxxtender mcp --dosbox-tree .dosbox-x` serves MCP tools on stdin/stdout (standard
@@ -381,6 +401,10 @@ test below on each push to main and each pull request, on both Ubuntu and Window
   MCP tools by name.
 - **Program types**: a real-mode large-model MZ program (Target API, gdb, a real-mode trace) and the LE
   program under DOS/32A.
+- **Keyboard input** (Ubuntu, job `input`, on a DOSBox-X build of the branch that adds
+  `input.keyboard`): `tests/programs/keys.asm` hooks INT 9 and reads the BIOS; a key spec typed
+  through the Python API, `until --keys` and MCP `dos_keys` must arrive as the expected scancodes and
+  characters. The key spec parser is also tested offline in the other jobs.
 - **Ghidra**: headless Ghidra with the LE loader imports the same program; its layout and bytes must
   agree with the adapter, exported symbols must load, and MarkCoverage.java must mark a recorded
   trace's functions; the MZ loader's import of the real-mode program must agree with live memory.

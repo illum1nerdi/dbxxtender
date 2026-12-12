@@ -45,4 +45,9 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
 - `dbxxtender/mz.py`: real-mode MZ programs as a one-object map (static image at 0x10000 = Ghidra's MZ
   loader; Watcom 16-bit maps are `SSSS:OOOO`); `--mz` in the CLI, `mz: true` in MCP. `python3 tests/formats/test_formats.py
   <tree>` covers MZ and DOS/32A. Open Watcom's `lib286/` is needed for the 16-bit program.
+- `dbxxtender/keys.py`: key specs to events for the agent's `input.keyboard` (not in a DOSBox-X release yet;
+  CI job `input` builds the branch from the owner's dosbox-x fork); `--keys` in the CLI, `dos_keys` in MCP,
+  `Target.send_keys`. `python3 tests/input/test_input.py [<tree>]` (no tree: offline spec checks only).
+- `Target.run` waits in 2-second slices: one agent `execution.wait` longer than the client's request
+  timeout drops the connection and leaves the program running.
 - `ROADMAP.md` is the plan; update its tables when an item lands.
