@@ -1,9 +1,11 @@
-"""Keyboard input test: scripted keys reach a DOS program as real scancodes and BIOS characters.
+"""Input test: scripted keys and mouse events reach DOS programs the way a user's would.
 
 Usage: python3 tests/input/test_input.py <dosbox-x tree>
-The key-spec checks need no emulator. The live checks need a DOSBox-X build whose agent has
-input.keyboard (agent.capabilities input.keyboard); they assemble tests/programs/keys.asm with nasm
-and drive it through the Python API, the CLI (`until --keys`) and the MCP server (dos_keys).
+The key and mouse spec checks need no emulator. The live checks need a DOSBox-X build whose agent
+has input.keyboard and input.mouse (agent.capabilities input); they assemble tests/programs/keys.asm
+(raw scancodes and BIOS characters) and tests/programs/mouse.asm (INT 33h position, buttons and
+motion counters) with nasm and drive them through the Python API, the CLI (`until --keys`,
+`until --mouse`) and the MCP server (dos_keys, dos_mouse).
 Exit code 0 means every check passed.
 """
 from __future__ import annotations
@@ -16,7 +18,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
-from dbxxtender import keys, sample  # noqa: E402
+from dbxxtender import keys, mouse, sample  # noqa: E402
 from dbxxtender.launcher import HeadlessDosbox  # noqa: E402
 from dbxxtender.mcp_server import DosDebugServer  # noqa: E402
 from dbxxtender.target import Target  # noqa: E402
@@ -65,6 +67,19 @@ def spec_checks() -> None:
     check("bad milliseconds are refused", raises(keys.parse, "wait:x") and raises(keys.parse, "hold:70000"))
     check("the agent's event limit is enforced", raises(keys.parse, "a " * 600))
     check("duration_ms adds the delays", keys.duration_ms(keys.parse("a b", gap_ms=10, hold_ms=5)) == 20)
+
+    events = mouse.parse("move:40,-16 click wait:100 click:right", gap_ms=10, hold_ms=5)
+    check("mouse spec: move and clicks", events == [
+        {"action": "move", "dx": 40, "dy": -16, "delay_ms": 0},
+        {"action": "press", "button": "left", "delay_ms": 10},
+        {"action": "release", "button": "left", "delay_ms": 5},
+        {"action": "press", "button": "right", "delay_ms": 110},
+        {"action": "release", "button": "right", "delay_ms": 5}], str(events))
+    drag = mouse.parse("gap:0 +left move:8,0 -left")
+    check("mouse spec: a drag", [(e["action"], e.get("button")) for e in drag] ==
+          [("press", "left"), ("move", None), ("release", "left")], str(drag))
+    for bad in ("move:1", "move:a,b", "move:40000,0", "click:fourth", "+thumb", "wiggle", "wait:-1"):
+        check(f"mouse spec refuses {bad!r}", raises(mouse.parse, bad))
 
 
 # ---- live --------------------------------------------------------------------------------
@@ -124,6 +139,47 @@ def api_checks(tree: Path, runtime: Path, work: Path) -> None:
         check("a refused request queues nothing", recorded(target, layout)[0] == codes_after)
 
 
+def mouse_state(target: Target, cs: int) -> dict[str, int]:
+    image = target.read(cs * 16 + 0x100, 0x100)
+    at = image.index(b"MOUS") + 4
+
+    def word(offset: int, signed: bool = False) -> int:
+        return int.from_bytes(image[at + offset:at + offset + 2], "little", signed=signed)
+
+    return {"done": image[at], "installed": word(2), "x": word(4), "y": word(6), "buttons": word(8),
+            "mickeys_x": word(10, True), "mickeys_y": word(12, True), "left_presses": word(14)}
+
+
+def mouse_api_checks(tree: Path, runtime: Path, work: Path) -> None:
+    box = HeadlessDosbox(tree, runtime, scratch=work / "mouse")
+    with box.start():
+        session = box.client.start("MOUSE.COM")
+        target = Target(box.client, session.id, box.agent.MemoryAddress)
+        cs = target.registers()["cs"]  # at the entry point; later stops can be inside the driver
+        check("the agent offers mouse input", target.mouse_supported())
+        target.run(500)
+        before = mouse_state(target, cs)
+        check("the INT 33h driver is installed", before["installed"] == 0xFFFF, str(before))
+        # Move, click left, move back partly; INT 33h moves 1 pixel per mickey across, 1 per 2 down.
+        events = mouse.parse("move:40,16 click move:-8,-32", gap_ms=100)
+        scheduled = target.send_mouse(events)
+        check("send_mouse reports the emulated time of the last event", scheduled == 100 + 50 + 100, str(scheduled))
+        check("queued mouse events wait for the program to run", mouse_state(target, cs) == before)
+        target.run(1500)
+        after = mouse_state(target, cs)
+        check("the cursor moved by the mickeys", (after["x"], after["y"]) == (before["x"] + 32, before["y"] - 8),
+              f"{before} -> {after}")
+        check("the motion counters summed the mickeys", (after["mickeys_x"], after["mickeys_y"]) == (32, -16),
+              str(after))
+        check("the left click was counted once", after["left_presses"] == 1 and after["buttons"] == 0, str(after))
+        try:
+            box.client.call("input.mouse", {"session_id": session.id, "events": [{"action": "move", "dx": 1.5}]})
+            refused = False
+        except Exception:  # noqa: BLE001
+            refused = True
+        check("the agent refuses fractional motion", refused)
+
+
 def cli_checks(tree: Path, runtime: Path) -> None:
     # Where DOS loads the program can change between launches; the Enter flag at 0x4F0 cannot.
     command = [sys.executable, "-m", "dbxxtender", "until", "--dosbox-tree", str(tree), "--dir", str(runtime),
@@ -135,6 +191,17 @@ def cli_checks(tree: Path, runtime: Path) -> None:
     except ValueError:
         result = {}
     check("CLI until --keys reaches the condition", run.returncode == 0 and result.get("condition_met") is True,
+          (run.stdout + run.stderr)[-300:])
+
+    command = [sys.executable, "-m", "dbxxtender", "until", "--dosbox-tree", str(tree), "--dir", str(runtime),
+               "--program", "MOUSE.COM", "--mouse", "move:10,10 wait:100 +right", "--watch", "done=0x4f0:u8",
+               "--until", "done == 2", "--timeout", "60"]
+    run = subprocess.run(command, cwd=REPO, capture_output=True, text=True, timeout=300)
+    try:
+        result = json.loads(run.stdout)
+    except ValueError:
+        result = {}
+    check("CLI until --mouse reaches the condition", run.returncode == 0 and result.get("condition_met") is True,
           (run.stdout + run.stderr)[-300:])
 
 
@@ -167,6 +234,18 @@ def mcp_checks(tree: Path, runtime: Path) -> None:
     finally:
         call("dos_stop")
 
+    try:
+        ok, started = call("dos_start", dir=str(runtime), program="MOUSE.COM")
+        check("MCP dos_start (mouse program)", ok, str(started)[:200])
+        ok, queued = call("dos_mouse", mouse="move:16,0 click:right")
+        check("MCP dos_mouse queues a spec", ok and queued.get("queued") == 3, str(queued))
+        ok, refused = call("dos_mouse")
+        check("MCP dos_mouse wants input", not ok, str(refused))
+        ok, result = call("dos_run_until", watch=["done=0x4f0:u8"], condition="done == 2", timeout_ms=20000)
+        check("MCP run_until sees the right click", ok and result.get("condition_met") is True, str(result)[:200])
+    finally:
+        call("dos_stop")
+
 
 def main() -> int:
     spec_checks()
@@ -177,8 +256,11 @@ def main() -> int:
         runtime.mkdir()
         subprocess.run(["nasm", "-f", "bin", "-o", str(runtime / "KEYS.COM"),
                         str(REPO / "tests" / "programs" / "keys.asm")], check=True)
+        subprocess.run(["nasm", "-f", "bin", "-o", str(runtime / "MOUSE.COM"),
+                        str(REPO / "tests" / "programs" / "mouse.asm")], check=True)
         try:
             api_checks(tree, runtime, work)
+            mouse_api_checks(tree, runtime, work)
             cli_checks(tree, runtime)
             mcp_checks(tree, runtime)
         except Exception as error:  # noqa: BLE001

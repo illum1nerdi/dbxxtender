@@ -27,6 +27,7 @@ requests to `joncampbell123/dosbox-x` branch `main-ai` so dbxxtender keeps runni
 | State dumps for comparing an original with a rebuild: `dbxx-state 1` format, spec files, `dump`/`compare`, C writer `include/dbxx_state.h` | PR #11 |
 | Real-mode MZ programs (`--mz`, static addresses as Ghidra's MZ loader shows them, 16-bit Watcom maps) and a second extender (DOS/32A) in CI | PR #12 |
 | Keyboard input: key specs (`--keys`, `dos_keys`, `Target.send_keys`) on the agent's `input.keyboard` (proposed upstream; CI builds that branch) | PR #13 |
+| Mouse input: mouse specs (`--mouse`, `dos_mouse`, `Target.send_mouse`) on the agent's `input.mouse` (proposed upstream) | PR #14 |
 
 ## Phase 1: observe the original program
 
@@ -56,12 +57,12 @@ Snapshots, diffs and the MCP server are done (see above).
 
 ## Phase 3: determinism
 
-6. **Scripted input** *(upstream)*: keyboard done on the dbxxtender side. The agent method
+6. **Scripted input** *(upstream)*: done on the dbxxtender side. The agent method
    `input.keyboard` queues key presses and releases on the emulated keyboard controller in emulated
    time, so programs see real scancodes (port 0x60, INT 9, the BIOS buffer) at the same moments on
-   every run. It is proposed upstream; until a release has it, the `input` CI job builds the branch.
-   Not yet: mouse events (DOSBox-X ignores host mouse motion while its debugger is active, so
-   this needs a different route into the mouse driver).
+   every run; `input.mouse` does the same for mouse motion (in mickeys) and buttons, through the
+   INT 33h driver, the PS/2 mouse and a serial mouse, bypassing the host cursor. Both are proposed
+   upstream; until a release has them, the `input` CI job builds the branch.
 7. **Record and replay**: fixed cycles and clock, recorded input, replay to the same instruction
    count. Needed before original-versus-rebuild diffs are free of timing noise.
 
@@ -79,7 +80,7 @@ Snapshots, diffs and the MCP server are done (see above).
 | --- | --- | --- |
 | Register writes in the agent | gdb `set $reg`, `jump`, and skipping code while testing | not started |
 | Scripted keyboard input (`input.keyboard`) | Reach program states without a person (phase 3) | branch ready, PR to open |
-| Scripted mouse input | The same for mouse-driven programs | not started |
+| Scripted mouse input (`input.mouse`) | The same for mouse-driven programs | branch ready, PR to open (stacked on keyboard) |
 | Save state and load state as agent methods | `debugger.execute_command` allows only HELP, CPU and PIC, so `SAVESTATE` is unreachable | not started |
 | Execution breakpoints by linear address | Today they need CS:offset, so the adapter assumes the CS base in protected mode | not started |
 | Read and access watchpoints | gdb `rwatch`/`awatch`; memory-change breakpoints only see value changes | not started |
