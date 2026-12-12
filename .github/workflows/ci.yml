@@ -156,6 +156,9 @@ jobs:
       - name: DOS and DPMI call log test (real mode and DOS/4GW)
         run: python3 tests/calls/test_calls.py .dosbox-x-input
 
+      - name: Single-instance LE entry test (DOS/4GW, DOS/32A, PMODE/W)
+        run: python3 tests/le/test_single_run.py .dosbox-x-input
+
   windows:
     runs-on: windows-2022
     env:

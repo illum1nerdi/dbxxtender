@@ -26,7 +26,9 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
   `python3 tests/gdb/test_gdb.py <tree>`, `python3 tests/snapshot/test_snapshot.py <tree>`, `python3 tests/mcp/test_mcp.py <tree>`, `python3 tests/le/test_le.py <tree>` (includes traces, sampling and state dumps),
   `python3 tests/ghidra/test_ghidra.py <tree> <ghidra dir>` (`scripts/get_ghidra.py` fetches Ghidra and builds the LE loader; Java 21).
 - `dbxxtender/le.py` parses LE files and locates their objects in RAM; `dbxxtender/leload.py` runs an LE
-  program to its entry point (scout run in one DOSBox-X instance, real run in a fresh one: stopping a
+  program to its entry point. With interrupt breakpoints `single_run` does it in one instance (stop at INT 21h
+  AH=3Eh, the extender's file close; needed for PMODE/W, which loads at a moving address;
+  `python3 tests/le/test_single_run.py <tree>` in the `input` job). Otherwise: scout run in one DOSBox-X instance, real run in a fresh one: stopping a
   session inside an extender can crash the emulator); the entry breakpoint's selector must read base 0 at the IVT and BIOS
   area too, since an extender's file buffer holds a second copy of the code: `tests/le/test_selector.py`).
 - `dbxxtender/target.py` wraps one session in linear addresses; `dbxxtender/mcp_server.py` is the

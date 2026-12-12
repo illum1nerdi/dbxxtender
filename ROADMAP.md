@@ -28,6 +28,7 @@ requests to `joncampbell123/dosbox-x` branch `main-ai` so dbxxtender keeps runni
 | Real-mode MZ programs (`--mz`, static addresses as Ghidra's MZ loader shows them, 16-bit Watcom maps) and a second extender (DOS/32A) in CI | PR #12 |
 | Keyboard input: key specs (`--keys`, `dos_keys`, `Target.send_keys`) on the agent's `input.keyboard` (proposed upstream; CI builds that branch) | PR #13 |
 | Mouse input: mouse specs (`--mouse`, `dos_mouse`, `Target.send_mouse`) on the agent's `input.mouse` (proposed upstream) | PR #14 |
+| PMODE/W programs: single-instance LE entry run (stop at the extender's file close), used whenever the build has interrupt breakpoints | PR #17 |
 | DOS and DPMI call log (`calls`, `dos_calls`): caller, registers, function names and results, real and protected mode, on agent interrupt breakpoints (proposed upstream) | PR #16 |
 | Record and replay: `record`/`replay` (state + input + fixed cycles + instruction count, checked by registers and RAM), `dos_save_state`/`dos_load_state`, on the agent's `state.save`/`state.load` (proposed upstream) | PR #15 |
 
@@ -77,9 +78,10 @@ Snapshots, diffs and the MCP server are done (see above).
 ## Phase 4: breadth
 
 8. **More program types in the test suite**: done for real-mode `.EXE` with relocations (`--mz`;
-   checked against Ghidra's MZ loader), the LE program under DOS/4GW and under DOS/32A. Not yet:
-   PMODE/W, which places the program at a different address on each run (so the two-instance entry
-   run in `leload` can't find it again; needs a single-instance approach), and CauseWay's own format.
+   checked against Ghidra's MZ loader), and the LE program under DOS/4GW, DOS/32A and PMODE/W. PMODE/W
+   places the program at a different address on each run, so it needs the single-instance entry run
+   (`leload.single_run`: stop at the extender's file close with an interrupt breakpoint, which needs
+   the upstream interrupt breakpoints). Not yet: CauseWay's own format.
 9. **Windows support**: done (see above).
 
 ## Upstream pull requests to DOSBox-X `main-ai`

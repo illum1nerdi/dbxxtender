@@ -1,5 +1,8 @@
 """Start an LE program stopped at its entry point, with its object map known.
 
+With a DOSBox-X build that has interrupt breakpoints, `single_run` does this in one instance (see
+its docstring). Otherwise, the two-run strategy below is used:
+
 The DOS extender decides where the objects go only while it loads the program, so the map
 cannot be read up front. This runs the program twice, each time in a fresh DOSBox-X instance
 from the same configuration (stopping a session in the middle of an extender's protected-mode
@@ -141,11 +144,34 @@ def _scout(box: Any, program: str, arguments: list[str], le_file: lemod.LeFile,
         box.close()
 
 
+def supports_single_run(box: Any) -> bool:
+    """Whether this DOSBox-X build has the agent's interrupt breakpoints, which single_run needs."""
+    return bool((box.client.capabilities().get("breakpoints") or {}).get("interrupt"))
+
+
 def run_to_entry(make_box: Callable[[], Any], program: str, arguments: list[str], le_path: str,
-                 memory_size: int = 16 << 20, timeout_s: float = 60) -> tuple[Any, EntryStop]:
+                 memory_size: int = 16 << 20, timeout_s: float = 60,
+                 strategy: str = "auto") -> tuple[Any, EntryStop]:
     """make_box() must return a new, unstarted HeadlessDosbox (dbxxtender.launcher) each time it is
     called, always with the same settings. Returns the started box of the real run, with the
-    program stopped at its entry point; the caller closes it."""
+    program stopped at its entry point; the caller closes it.
+
+    strategy "two-run" scouts in one instance and stops in a second (any agent build, but the
+    program must load at the same address every time); "single" stops in one instance at the
+    extender's file close (needs interrupt breakpoints; copes with extenders such as PMODE/W that
+    load the program somewhere different on each run); "auto" picks single when the build has
+    interrupt breakpoints."""
+    if strategy not in ("auto", "single", "two-run"):
+        raise ValueError(f"unknown strategy {strategy!r}")
+    if strategy != "two-run":
+        box = make_box().start()
+        try:
+            if strategy == "single" or supports_single_run(box):
+                return box, single_run(box, program, arguments, le_path, memory_size, timeout_s)
+        except BaseException:
+            box.close()
+            raise
+        box.close()
     le_file = lemod.parse(le_path)
     object_map, cs, cs_base, scout_ram = _scout(make_box().start(), program, arguments, le_file,
                                                 memory_size, timeout_s)
@@ -206,4 +232,77 @@ def _real_run(box: Any, program: str, arguments: list[str], le_file: lemod.LeFil
     snap = take(client, session.id, memory_address, memory_size)
     if lemod.locate(le_file, snap.memory).placements != object_map.placements:
         raise RuntimeError("the objects loaded somewhere else on the second run")
+    return EntryStop(session, object_map, cs, cs_base)
+
+
+# INT 21h AH=3Eh: close a file handle. Extenders close the program file once they have read it.
+CLOSE_FILE = 0x3E
+
+
+def single_run(box: Any, program: str, arguments: list[str], le_path: str,
+               memory_size: int = 16 << 20, timeout_s: float = 60) -> EntryStop:
+    """Run to the LE entry point in one DOSBox-X instance (box already started).
+
+    The extender reads the program file, relocates the objects and closes the file before it jumps
+    to the entry point. An interrupt breakpoint on INT 21h AH=3Eh stops the CPU at each close; at
+    the first one where the objects are in memory and relocated (and the CPU is in protected mode,
+    so selectors exist), an execution breakpoint goes on the entry point. Nothing has to load at
+    the same address twice, so this also works for extenders that place the program differently
+    on each run."""
+    client, memory_address = box.client, box.agent.MemoryAddress
+    if not supports_single_run(box):
+        raise RuntimeError("this DOSBox-X build has no interrupt breakpoints; use the two-run strategy")
+    le_file = lemod.parse(le_path)
+    session = client.start(program, arguments)
+    close_bp = client.call("breakpoints.create", {"session_id": session.id, "kind": "interrupt",
+                                                  "interrupt": 0x21, "ah": CLOSE_FILE})["breakpoint_id"]
+    deadline = time.time() + timeout_s
+    object_map = None
+    last_error: Exception | None = None
+    while object_map is None:
+        left = deadline - time.time()
+        if left <= 0:
+            raise TimeoutError(f"never found the relocated program at a file close: {last_error}")
+        op = client.continue_(session.id)
+        session = _wait_stop(client, session.id, op.id, left, "a file close")
+        if session.state == "exited":
+            raise RuntimeError("the program exited before it reached its entry point")
+        if client.get_registers(session.id).cpu_mode != "protected":
+            continue
+        snap = take(client, session.id, memory_address, memory_size)
+        try:
+            candidate = lemod.locate(le_file, snap.memory)
+        except LookupError as error:
+            last_error = error
+            continue
+        if _watch_site(le_file, candidate, snap.memory) is None:
+            last_error = LookupError("only an unrelocated copy of the entry object is in memory")
+            continue
+        object_map = candidate
+    client.delete_breakpoint(session.id, close_bp)
+
+    entry = object_map.to_runtime(le_file.entry_static)
+    selector = _flat_selector(client, memory_address, session.id, entry, [])
+    if selector is None:
+        raise RuntimeError("no protected-mode selector maps the entry point")
+    bp = client.create_execution_breakpoint(session.id, selector, entry)
+    stops = []
+    for _ in range(8):
+        op = client.continue_(session.id)
+        session = _wait_stop(client, session.id, op.id, max(1.0, deadline - time.time()), "the LE entry point")
+        if session.stop_reason is not None and session.stop_reason.breakpoint_id == bp.id:
+            break
+        regs = client.get_registers(session.id)
+        reason = session.stop_reason.kind if session.stop_reason is not None else "?"
+        stops.append(f"{_h(regs.segments['cs']):#x}:{_h(regs.instruction_pointer):#x} ({reason})")
+    else:
+        raise RuntimeError(f"never stopped at the entry point {entry:#x}; stops: {', '.join(stops)}")
+    client.delete_breakpoint(session.id, bp.id)
+    snap = take(client, session.id, memory_address, memory_size)
+    found = _selector_base(client, memory_address, session.id, snap.memory)
+    if found is None:
+        raise RuntimeError("could not work out the code selector's base at the entry point")
+    cs, cs_base = found
+    if (cs_base + _h(client.get_registers(session.id).instruction_pointer)) & 0xFFFFFFFF != entry:
+        raise RuntimeError("stopped, but not at the entry point")
     return EntryStop(session, object_map, cs, cs_base)
