@@ -1,9 +1,14 @@
-"""One debugged DOS program, addressed in linear addresses.
+"""One debugged DOS program, in the addresses the user's static tools show.
 
 Wraps an agent client and session with the conversions every front end needs: the agent's
 execution breakpoints take CS:offset and its stop reports name breakpoint ids, while agents and
-debuggers want flat linear addresses. Conventions match the GDB adapter: in real and V86 mode
-the code base is CS*16; in protected mode it is `pm_cs_base` (0 for flat-model programs).
+debuggers want flat addresses. Conventions match the GDB adapter: in real and V86 mode the code
+base is CS*16; in protected mode it is `pm_cs_base` (0 for flat-model programs).
+
+With an object map (an LE program started through dbxxtender.leload), addresses inside the
+program's objects are their static addresses, as Ghidra shows them; everything else is linear.
+With a symbol table, any address argument may also be a symbol name or `name+offset`, and
+register and stop reports name the symbol at the program counter.
 """
 from __future__ import annotations
 
@@ -21,7 +26,30 @@ class Target:
     session_id: str
     memory_address: Any
     pm_cs_base: int = 0
-    watches: dict[str, int] = field(default_factory=dict)  # agent bp id -> watched linear address
+    object_map: Any = None      # dbxxtender.le.ObjectMap
+    symbols: Any = None         # dbxxtender.symbols.SymbolTable
+    watches: dict[str, int] = field(default_factory=dict)  # agent bp id -> watched address (static)
+
+    # ---- address conversion --------------------------------------------------------------
+
+    def runtime(self, address: int) -> int:
+        return self.object_map.to_runtime(address) if self.object_map else address
+
+    def static(self, address: int) -> int:
+        return self.object_map.to_static(address) if self.object_map else address
+
+    def resolve(self, address: Any) -> int:
+        """An integer, hex string or (with symbols loaded) symbol name to a static address."""
+        if self.symbols is not None:
+            return self.symbols.resolve(address)
+        if isinstance(address, int) and not isinstance(address, bool):
+            return address
+        return int(str(address), 0)
+
+    def name(self, address: int) -> str | None:
+        return self.symbols.describe(address) if self.symbols is not None else None
+
+    # ---- state ---------------------------------------------------------------------------
 
     def registers(self) -> dict[str, Any]:
         regs = self.client.get_registers(self.session_id)
@@ -31,6 +59,10 @@ class Target:
         values["eip"] = as_int(regs.instruction_pointer)
         values["eflags"] = as_int(regs.flags)
         values["pc_linear"] = (base + values["eip"]) & 0xFFFFFFFF
+        values["pc"] = self.static(values["pc_linear"])
+        symbol = self.name(values["pc"])
+        if symbol:
+            values["pc_symbol"] = symbol
         values["cpu_mode"] = regs.cpu_mode
         return values
 
@@ -44,24 +76,29 @@ class Target:
             return cs, offset
         return (address >> 4) & 0xFFFF, address & 0xF
 
-    def read(self, address: int, length: int, space: str = "linear") -> bytes:
+    def read(self, address: Any, length: int, space: str = "linear") -> bytes:
         maker = getattr(self.memory_address, space)
-        return self.client.read_memory(self.session_id, maker(address), length).data
+        where = self.runtime(self.resolve(address)) if space == "linear" else self.resolve(address)
+        return self.client.read_memory(self.session_id, maker(where), length).data
 
-    def write(self, address: int, data: bytes, space: str = "linear") -> None:
+    def write(self, address: Any, data: bytes, space: str = "linear") -> None:
         maker = getattr(self.memory_address, space)
-        self.client.write_memory(self.session_id, maker(address), data)
+        where = self.runtime(self.resolve(address)) if space == "linear" else self.resolve(address)
+        self.client.write_memory(self.session_id, maker(where), data)
 
-    def add_breakpoint(self, address: int, once: bool = False) -> str:
-        seg, off = self.linear_to_segmented(address)
+    # ---- breakpoints ---------------------------------------------------------------------
+
+    def add_breakpoint(self, address: Any, once: bool = False) -> str:
+        seg, off = self.linear_to_segmented(self.runtime(self.resolve(address)))
         return self.client.create_execution_breakpoint(self.session_id, seg, off, once=once).id
 
-    def add_watch(self, address: int, length: int = 1) -> list[str]:
+    def add_watch(self, address: Any, length: int = 1) -> list[str]:
+        start = self.resolve(address)
         ids = []
         for i in range(max(1, length)):
             bp = self.client.create_breakpoint(self.session_id, "memory_change",
-                                               self.memory_address.linear(address + i))
-            self.watches[bp.id] = address + i
+                                               self.memory_address.linear(self.runtime(start + i)))
+            self.watches[bp.id] = start + i
             ids.append(bp.id)
         return ids
 
@@ -73,6 +110,8 @@ class Target:
         return [{"id": bp.id, "kind": bp.kind, "address": vars(bp.address), "once": bp.once}
                 for bp in self.client.list_breakpoints(self.session_id)]
 
+    # ---- execution -----------------------------------------------------------------------
+
     def describe_stop(self, session: Any) -> dict[str, Any]:
         reason = session.stop_reason
         result: dict[str, Any] = {"state": session.state}
@@ -81,7 +120,11 @@ class Target:
             if reason.breakpoint_id:
                 result["breakpoint_id"] = reason.breakpoint_id
                 if reason.breakpoint_id in self.watches:
-                    result["watch_address"] = self.watches[reason.breakpoint_id]
+                    watched = self.watches[reason.breakpoint_id]
+                    result["watch_address"] = watched
+                    symbol = self.name(watched)
+                    if symbol:
+                        result["watch_symbol"] = symbol
         return result
 
     def step(self, count: int = 1) -> dict[str, Any]:

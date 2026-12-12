@@ -1,5 +1,5 @@
-"""LE (DOS/4GW-style) program test: object table parsing, object location, and gdb speaking the
-program's static addresses.
+"""LE (DOS/4GW-style) program test: object table parsing, object location, gdb speaking the
+program's static addresses, and symbols (from the linker map) in gdb and the MCP tools.
 
 Usage: python3 tests/le/test_le.py <dosbox-x tree>
 Needs Open Watcom ($WATCOM or .watcom, see scripts/get_watcom.py) to build the test program, and
@@ -76,6 +76,8 @@ continue
 printf "WATCH pc=%x counter=%x\\n", $pc, *(unsigned int *){counter:#x}
 delete
 monitor objects
+monitor sym tick_
+monitor sym {counter_plus:#x}
 kill
 """
 
@@ -83,7 +85,7 @@ kill
 def gdb_checks(runtime: Path, scratch: Path, symbols: dict[str, int]) -> None:
     proc = subprocess.Popen(
         [sys.executable, "-m", "dbxxtender", "gdb", "--dosbox-tree", str(TREE), "--dir", str(runtime),
-         "--program", "LE32.EXE", "--le", "--port", "0"],
+         "--program", "LE32.EXE", "--le", "--symbols", str(runtime / "LE32.MAP"), "--port", "0"],
         cwd=str(REPO), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         env=dict(os.environ, PYTHONPATH=str(REPO)))
     adapter_lines, port = [], None
@@ -109,7 +111,7 @@ def gdb_checks(runtime: Path, scratch: Path, symbols: dict[str, int]) -> None:
 
     script = scratch / "commands.gdb"
     script.write_text(GDB_SCRIPT.format(port=port, tick=symbols["tick_"], marker=symbols["_marker"],
-                                        counter=symbols["_counter"]))
+                                        counter=symbols["_counter"], counter_plus=symbols["_counter"] + 2))
     result = subprocess.run([os.environ.get("GDB", "gdb"), "-batch", "-nx", "-x", str(script)],
                             capture_output=True, text=True, timeout=180)
     output = result.stdout + result.stderr
@@ -139,6 +141,57 @@ def gdb_checks(runtime: Path, scratch: Path, symbols: dict[str, int]) -> None:
           watch_pc and hex(watch_pc))
     check("counter changed", counter is not None and counter >= 1, str(counter))
     check("monitor objects lists the map", "object 2: static 0x00020000" in output)
+    check("stop reports name the function", f"stopped at {symbols['tick_']:#x} <tick_>" in output)
+    check("watch stop names the watched variable", "<_counter> changed" in output)
+    check("monitor sym looks up a name", f"{symbols['tick_']:#x} <tick_>" in output)
+    check("monitor sym names an address", "<_counter+0x2>" in output)
+
+
+def mcp_checks(runtime: Path, work: Path, symbols: dict[str, int]) -> None:
+    sys.path.insert(0, str(REPO / "tests" / "mcp"))
+    saved = sys.argv
+    sys.argv = [saved[0], str(TREE)]
+    try:
+        from test_mcp import McpClient  # noqa: PLC0415
+    finally:
+        sys.argv = saved
+    client = McpClient()
+    try:
+        client.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                      "clientInfo": {"name": "test", "version": "0"}})
+        client.notify("notifications/initialized")
+        ok, started = client.call("dos_start", dir=str(runtime), program="LE32.EXE", le=True,
+                                  symbols=str(runtime / "LE32.MAP"))
+        check("MCP: dos_start with le and symbols", ok and started["registers"]["pc"] == symbols["entry"],
+              str(started)[:300])
+        if not ok:
+            return
+        check("MCP: entry is named from the map", bool(started["registers"].get("pc_symbol")))
+        ok, found = client.call("dos_symbol", query="tick_")
+        check("MCP: dos_symbol resolves a name", ok and found["address"] == symbols["tick_"], str(found))
+        ok, _ = client.call("dos_break", address="tick_")
+        ok, stop = client.call("dos_run", timeout_ms=10000)
+        check("MCP: breakpoint by name stops in tick_", ok and stop["registers"].get("pc_symbol") == "tick_",
+              str(stop)[:300])
+        ok, mem = client.call("dos_read_memory", address="_marker", length=4)
+        check("MCP: read memory by name", ok and int.from_bytes(bytes.fromhex(mem["hex"]), "little") == 0xC0DE0032,
+              str(mem))
+        for bp in client.call("dos_breakpoints")[1]:
+            client.call("dos_delete_breakpoint", id=bp["id"])
+        first = work / "a.dbxsnap"
+        client.call("dos_snapshot", path=str(first))
+        ok, _ = client.call("dos_watch", address="_counter", length=1)
+        ok, stop = client.call("dos_run", timeout_ms=10000)
+        check("MCP: watch by name reports the variable", ok and stop.get("watch_symbol") == "_counter",
+              str(stop)[:300])
+        second = work / "b.dbxsnap"
+        client.call("dos_snapshot", path=str(second))
+        ok, diff = client.call("dos_diff", a=str(first), b=str(second))
+        named = [r.get("symbol") for r in diff.get("ranges", [])] if ok else []
+        check("MCP: diff names the changed counter", any(n and n.startswith("_counter") for n in named), str(named))
+        client.call("dos_stop")
+    finally:
+        client.close()
 
 
 def main() -> int:
@@ -148,6 +201,7 @@ def main() -> int:
     print("symbols:", {k: hex(v) for k, v in symbols.items() if k in ("entry", "tick_", "main_", "_counter")})
     offline_checks(runtime / "LE32.EXE")
     gdb_checks(runtime, work, symbols)
+    mcp_checks(runtime, work, symbols)
     print("RESULT:", "OK" if not failures else "FAILED " + ", ".join(failures))
     return 0 if not failures else 1
 

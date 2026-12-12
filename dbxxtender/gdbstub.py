@@ -117,6 +117,7 @@ class GdbServer:
     breakpoints: dict[tuple[str, int, int], list[str]] = field(default_factory=dict)
     watch_ids: dict[str, int] = field(default_factory=dict)  # agent bp id -> watched gdb address
     object_map: Any = None      # dbxxtender.le.ObjectMap: gdb then speaks the program's static addresses
+    symbols: Any = None         # dbxxtender.symbols.SymbolTable, in the addresses gdb uses
     no_ack: bool = False
     _conn: socket.socket | None = None
     _buffer: bytes = b""
@@ -248,17 +249,33 @@ class GdbServer:
             return f"T{signal:02x}watch:{self.watch_ids[reason.breakpoint_id]:x};thread:1;"
         return f"T{signal:02x}thread:1;"
 
+    def _announce_stop(self, session: Any) -> None:
+        """With symbols loaded, tell gdb's console where the program stopped."""
+        if self.symbols is None or session.state != "stopped":
+            return
+        pc = self._static(self._linear_pc(self._registers()))
+        where = self.symbols.describe(pc)
+        text = f"stopped at 0x{pc:x}" + (f" <{where}>" if where else "")
+        reason = session.stop_reason
+        if reason is not None and reason.breakpoint_id in self.watch_ids:
+            watched = self.watch_ids[reason.breakpoint_id]
+            name = self.symbols.describe(watched)
+            text += f", watched 0x{watched:x}" + (f" <{name}>" if name else "") + " changed"
+        self._console(text + "\n")
+
     def _continue(self) -> str:
         op = self.client.continue_(self.session_id)
         while True:
             result = self.client.wait(self.session_id, op.id, timeout_ms=WAIT_SLICE_MS)
             if not result.running:
+                self._announce_stop(result.session)
                 return self._stop_reply(result.session)
             if self._interrupt_pending():
                 pause = self.client.pause(self.session_id)
                 while True:
                     result = self.client.wait(self.session_id, pause.id, timeout_ms=1000)
                     if not result.running:
+                        self._announce_stop(result.session)
                         return self._stop_reply(result.session, SIGINT)
 
     def _step(self) -> str:
@@ -305,7 +322,20 @@ class GdbServer:
         words = shlex.split(command)
         if not words or words[0] == "help":
             self._console("monitor snapshot <path>   save guest RAM and registers to a .dbxsnap file\n"
-                          "monitor objects           show the static -> runtime object map, if any\n")
+                          "monitor objects           show the static -> runtime object map, if any\n"
+                          "monitor sym <name|addr>   look up a symbol, or the symbol at an address\n")
+            return "OK"
+        if words[0] == "sym" and len(words) >= 2:
+            if self.symbols is None:
+                self._console("no symbols loaded (start the adapter with --symbols)\n")
+                return "E01"
+            query = " ".join(words[1:])
+            try:
+                address = self.symbols.resolve(query)
+            except KeyError as error:
+                self._console(f"{error.args[0]}\n")
+                return "E01"
+            self._console(f"0x{address:x} <{self.symbols.describe(address) or '?'}>\n")
             return "OK"
         if words[0] == "objects":
             self._console((self.object_map.describe() if self.object_map else "no object map loaded") + "\n")

@@ -24,6 +24,13 @@ def cmd_gdb(args: argparse.Namespace) -> int:
     def make_box() -> HeadlessDosbox:
         return HeadlessDosbox(Path(args.dosbox_tree), Path(args.dir), cycles=args.cycles, memsize_mb=args.memsize)
 
+    table = None
+    if args.symbols:
+        from . import symbols  # noqa: PLC0415
+
+        le_for_map = (Path(args.le) if args.le else Path(args.dir) / args.program) if args.le is not None else None
+        table = symbols.load(args.symbols, le_for_map)
+        print(f"dbxxtender: {len(table)} symbols from {args.symbols}", flush=True)
     pm_cs_base, object_map = args.pm_cs_base, None
     if args.le is not None:
         from .leload import run_to_entry  # noqa: PLC0415
@@ -45,7 +52,7 @@ def cmd_gdb(args: argparse.Namespace) -> int:
             conn, peer = server_socket.accept()
             logging.getLogger("dbxxtender.gdb").info("gdb connected from %s", peer)
             stub = GdbServer(box.client, session.id, box.agent.MemoryAddress, pm_cs_base=pm_cs_base,
-                             memory_size=args.memsize * 1024 * 1024, object_map=object_map)
+                             memory_size=args.memsize * 1024 * 1024, object_map=object_map, symbols=table)
             with conn:
                 stub.serve(conn)
         finally:
@@ -67,7 +74,12 @@ def cmd_diff(args: argparse.Namespace) -> int:
     if args.range:
         first, last = args.range.split(":")
         start, end = int(first, 0), int(last, 0)
-    result = snapshot.diff(a, b, layout, args.base, start, end)
+    table = None
+    if args.symbols:
+        from . import symbols  # noqa: PLC0415
+
+        table = symbols.load(args.symbols, args.le)
+    result = snapshot.diff(a, b, layout, args.base, start, end, symbols=table)
     print(json.dumps(result.to_json(), indent=1) if args.json else result.to_text(a, b))
     return 0
 
@@ -90,6 +102,10 @@ def main(argv: list[str] | None = None) -> int:
                      help="the program is an LE executable (DOS/4GW style): run to its LE entry point and "
                           "speak the static addresses of its objects, as Ghidra shows them. FILE defaults "
                           "to the program itself")
+    gdb.add_argument("--symbols", metavar="FILE",
+                     help="symbol file ('<hex address> <name> [size]' lines, e.g. from "
+                          "ghidra_scripts/ExportSymbols.java, or an Open Watcom .map with --le): "
+                          "enables `monitor sym` and names stop locations")
     gdb.add_argument("--cycles", default="max", help="DOSBox-X cycles setting (default max)")
     gdb.add_argument("--memsize", type=int, default=16, help="guest RAM in MB (default 16)")
     gdb.set_defaults(func=cmd_gdb)
@@ -105,6 +121,8 @@ def main(argv: list[str] | None = None) -> int:
     dif.add_argument("--base", type=lambda v: int(v, 0), default=0, help="address layout offsets are relative to")
     dif.add_argument("--range", help="only compare START:END (hex or decimal)")
     dif.add_argument("--json", action="store_true", help="print JSON instead of text")
+    dif.add_argument("--symbols", metavar="FILE", help="name changed ranges from a symbol file")
+    dif.add_argument("--le", metavar="EXE", help="LE executable, needed when --symbols is a Watcom map")
     dif.set_defaults(func=cmd_diff)
 
     args = parser.parse_args(argv)

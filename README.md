@@ -162,6 +162,23 @@ Ghidra script reports the memory blocks, the functions found and the bytes at th
 bytes must match, and at fixup sites the value Ghidra relocated to the static bases must map to
 the value the extender relocated, through the adapter's object map.
 
+#### Symbols
+
+`--symbols FILE` (gdb), `symbols` (MCP `dos_start`) and `diff --symbols FILE` load names for
+addresses. Two formats are read:
+
+* plain text, one `<hex address> <name> [size]` per line. `ghidra_scripts/ExportSymbols.java`
+  writes this from a Ghidra program: functions with their body size, defined data with its
+  length, other labels unsized. Headless:
+  `analyzeHeadless <project dir> <project> -process <program> -noanalysis -scriptPath ghidra_scripts -postScript ExportSymbols.java out.sym`;
+  in the GUI, run it from the Script Manager.
+* an Open Watcom linker map, for LE programs together with `--le` (the map gives object:offset).
+
+Symbols use the same addresses as gdb: static ones inside LE objects with `--le`, linear
+otherwise. With symbols loaded, gdb's console shows where each `continue` stopped
+(`stopped at 0x10010 <tick_>`, and which variable a watchpoint saw change), and `monitor sym
+<name|address>` looks one up. gdb itself still takes numeric addresses (`break *0x10010`).
+
 ### 4. Snapshot RAM and diff it
 
 At a breakpoint in gdb (or Ghidra's debugger console):
@@ -211,17 +228,19 @@ claude mcp add dbxxtender -- python3 -m dbxxtender mcp --dosbox-tree /abs/path/.
 
 | Tool | What it does |
 | --- | --- |
-| `dos_start` | Start a program (`dir`, `program`, optional `arguments`, `memsize_mb`, `pm_cs_base`) in a fresh headless DOSBox-X, stopped at its first instruction |
-| `dos_registers` | CPU registers as integers, plus `pc_linear` and `cpu_mode` |
+| `dos_start` | Start a program (`dir`, `program`, optional `arguments`, `memsize_mb`, `pm_cs_base`, `le`, `symbols`) in a fresh headless DOSBox-X, stopped at its first instruction (its LE entry point with `le: true`) |
+| `dos_registers` | CPU registers as integers, plus `pc` (static address), `pc_linear`, `pc_symbol` and `cpu_mode` |
 | `dos_read_memory` / `dos_write_memory` | Linear (or physical) memory as hex, up to 64 KB per read |
 | `dos_step` | Execute `count` instructions |
 | `dos_run` | Continue until a breakpoint, watchpoint or exit; pause after `timeout_ms` |
 | `dos_break` / `dos_watch` / `dos_breakpoints` / `dos_delete_breakpoint` | Execution breakpoints and value-change watchpoints by linear address |
-| `dos_snapshot` / `dos_diff` | Save RAM and registers; diff two snapshots or `.sav` files with an optional layout |
+| `dos_snapshot` / `dos_diff` | Save RAM and registers; diff two snapshots or `.sav` files with an optional layout; changed ranges are named from the symbol file |
+| `dos_symbol` | Look up a symbol's address, or the symbol at an address |
 | `dos_stop` | End the program and DOSBox-X |
 
-Addresses accept integers or hex strings. Errors come back as tool errors with the reason, so the
-agent can correct itself.
+Addresses accept integers, hex strings or, with a symbol file, names like `main` or `main+0x10`.
+With `le: true`, addresses inside an LE program's objects are its static ones (see `--le` above).
+Errors come back as tool errors with the reason, so the agent can correct itself.
 
 ### 6. Drive DOSBox-X from your own script
 
