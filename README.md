@@ -27,6 +27,7 @@ it; it drives a stock upstream build. What it adds:
 | State tooling | RAM snapshots (live, from gdb, or from DOSBox-X `.sav` files) and layout-aware diffs | done; framebuffer capture planned |
 | Symbols and traces | Ghidra symbol exports and Watcom maps; executed-address traces with call edges and per-function coverage, marked back in Ghidra | done |
 | Keyboard and mouse input | Scripted key presses and mouse events in emulated time, so a program reaches the same states on every run | done; needs a DOSBox-X build with the agent's `input.keyboard` and `input.mouse` (proposed upstream) |
+| Call log | Every DOS (INT 21h) and DPMI (INT 31h) call with registers and results, in real and protected mode | done; needs the agent's interrupt breakpoints (proposed upstream) |
 
 It is meant for any DOS program: typical uses are checking a decompilation or a ground-up rebuild
 against the original `.exe`, finding which code writes a piece of state, and capturing program state
@@ -259,6 +260,26 @@ analyzeHeadless <project> <name> -process GAME.EXE -noanalysis \
 From Python: `dbxxtender.trace.record(target, instructions, ranges)` returns the counts, call edges
 and stop reason; `Trace.save()` and `trace.load()` write and read the JSON.
 
+### 5a. Log DOS and DPMI calls
+
+`calls` runs a program and logs every DOS (INT 21h) and DPMI (INT 31h) call it makes, or any other
+software interrupt you name: where it was called from, the registers going in, the function's name,
+and AX and the carry flag when it came back. It needs the agent's interrupt breakpoints, which are
+proposed upstream and not in a DOSBox-X release yet (CI builds that branch).
+
+```sh
+python3 -m dbxxtender calls --dosbox-tree .dosbox-x-input --dir ./runtime --program GAME.EXE \
+    --int 21 --int 31/0501 --max 5000 --list --out calls.json
+```
+
+`--int` takes a hex vector, optionally with an AH (`21/3d`) or AX (`31/0501`) filter; the default is
+`21` and `31`. The interrupt breakpoint stops before the `INT` instruction runs, in real, V86 or
+protected mode, so a protected-mode program's calls under an extender are logged too. The extender
+passes most DOS calls on to real-mode DOS, so those appear a second time with mode `real`;
+`--mode protected` keeps only the program's side. Calls that don't return (INT 21h AH=4Ch and the
+like) have no result. Without `--list` it prints counts per function; `--out` writes every call as
+JSON. MCP: `dos_calls`. Python: `dbxxtender.calls.record(target, calls.parse_specs(["21"]))`.
+
 ### 6. Sample values and run until a condition holds
 
 Watch a few values (a symbol, an address with a type, or a layout file's fields) and record them
@@ -426,12 +447,16 @@ test below on each push to main and each pull request, on both Ubuntu and Window
   MCP tools by name.
 - **Program types**: a real-mode large-model MZ program (Target API, gdb, a real-mode trace) and the LE
   program under DOS/32A.
+- **Call log** (job `input`): `tests/programs/calls.asm` makes five known DOS calls; the log must list
+  them in order with their callers and results (matching what the program stored), honour AH filters,
+  and work through the CLI and MCP; the LE program under DOS/4GW must show DPMI calls and DOS calls in
+  both modes. The recorder's logic is also tested offline against a scripted fake target.
 - **Record and replay** (job `input`): `tests/programs/replay.asm` logs timer ticks, keys and mouse
   motion against its own loop counter and reads the RTC; a recording with input must replay to
   byte-identical RAM twice, a recording with one key moved 30 ms must be caught, and MCP must save
   and load a state.
 - **Keyboard and mouse input** (Ubuntu, job `input`, on a DOSBox-X build of the branch that adds
-  `input.keyboard`, `input.mouse`, `state.save` and `state.load`): `tests/programs/keys.asm` hooks INT 9 and reads the BIOS, and a
+  `input.keyboard`, `input.mouse`, `state.save`, `state.load` and interrupt breakpoints): `tests/programs/keys.asm` hooks INT 9 and reads the BIOS, and a
   key spec typed through the Python API, `until --keys` and MCP `dos_keys` must arrive as the expected
   scancodes and characters; `tests/programs/mouse.asm` polls INT 33h, and mouse specs sent through the
   same three routes must move its cursor, motion counters and buttons exactly. The spec parsers are

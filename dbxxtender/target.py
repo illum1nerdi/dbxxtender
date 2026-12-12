@@ -150,6 +150,28 @@ class Target:
             ids.append(bp.id)
         return ids
 
+    def interrupt_breakpoints_supported(self) -> bool:
+        """Whether this DOSBox-X build has the agent's interrupt breakpoints (kind interrupt)."""
+        capabilities = self.client.capabilities()
+        return bool((capabilities.get("breakpoints") or {}).get("interrupt"))
+
+    def add_interrupt_breakpoint(self, vector: int, ah: int | None = None, al: int | None = None,
+                                 once: bool = False) -> str:
+        """Stop before a software INT `vector` runs (only when AH/AL match, if given)."""
+        if not self.interrupt_breakpoints_supported():
+            raise RuntimeError("this DOSBox-X build has no interrupt breakpoints (breakpoints.create kind interrupt)")
+        params: dict[str, Any] = {"session_id": self.session_id, "kind": "interrupt", "interrupt": vector,
+                                  "once": once}
+        if ah is not None:
+            params["ah"] = ah
+        if al is not None:
+            params["al"] = al
+        return self.client.call("breakpoints.create", params)["breakpoint_id"]
+
+    def add_breakpoint_at(self, segment: int, offset: int, once: bool = False) -> str:
+        """An execution breakpoint at SEGMENT:OFFSET as the CPU sees it (a selector in protected mode)."""
+        return self.client.create_execution_breakpoint(self.session_id, segment, offset, once=once).id
+
     def delete_breakpoint(self, breakpoint_id: str) -> None:
         self.client.delete_breakpoint(self.session_id, breakpoint_id)
         self.watches.pop(breakpoint_id, None)

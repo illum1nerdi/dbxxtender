@@ -286,6 +286,29 @@ def cmd_trace(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_calls(args: argparse.Namespace) -> int:
+    from . import calls  # noqa: PLC0415
+
+    specs = calls.parse_specs(args.int or ["21", "31"])
+    box, target = _start_target(args)
+    with box:
+        if not _run_to_start(args, target):
+            return 1
+        log = calls.record(target, specs, max_calls=args.max, timeout_ms=args.timeout * 1000,
+                           returns=not args.no_returns, modes=set(args.mode) if args.mode else None)
+    if args.out:
+        calls.save(log, args.out)
+    if args.list:
+        for call in log.calls:
+            print(call.describe())
+    for key, count in calls.summary(log).items():
+        print(f"{count:7} {key}")
+    print(f"dbxxtender: {len(log.calls)} calls{' (max reached)' if log.truncated else ''}; "
+          f"stopped: {log.stop.get('reason') or log.stop.get('state')}"
+          + (f"; wrote {args.out}" if args.out else ""), flush=True)
+    return 0
+
+
 def cmd_record(args: argparse.Namespace) -> int:
     from . import keys, mouse, replay  # noqa: PLC0415
 
@@ -414,6 +437,20 @@ def main(argv: list[str] | None = None) -> int:
     tr.add_argument("--events", action="store_true", help="also write every kept address in order")
     tr.add_argument("--out", required=True, help="JSON file to write")
     tr.set_defaults(func=cmd_trace)
+
+    cl = sub.add_parser("calls", help="log DOS (INT 21h), DPMI (INT 31h) or other software interrupt calls "
+                        "with their registers and results (needs agent interrupt breakpoints)")
+    program_options(cl)
+    cl.add_argument("--int", action="append", metavar="VEC[/AH|/AX]",
+                    help="interrupt to log, hex (repeatable): 21, 21/3d (AH=3Dh only), 31/0501 (AX=0501h); "
+                         "default 21 and 31")
+    cl.add_argument("--max", type=int, default=1000, help="stop after this many calls (default 1000)")
+    cl.add_argument("--mode", action="append", choices=["real", "protected"],
+                    help="only log calls made in this CPU mode (repeatable; default both)")
+    cl.add_argument("--no-returns", action="store_true", help="don't record AX and carry on return")
+    cl.add_argument("--list", action="store_true", help="print every call, not just the counts")
+    cl.add_argument("--out", help="JSON file to write")
+    cl.set_defaults(func=cmd_calls)
 
     rec = sub.add_parser("record", help="save the machine at the start point, run N instructions with "
                          "scripted input, and write a recording that `replay` repeats exactly")
