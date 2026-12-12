@@ -83,6 +83,9 @@ jobs:
       - name: README agent guide test (offline)
         run: python3 tests/docs/test_readme.py
 
+      - name: Prebuilt DOSBox-X archives (pack this build, unpack it, smoke test the copy)
+        run: python3 tests/dist/test_dist.py .dosbox-x
+
       - name: LE entry selector probe test (offline)
         run: python3 tests/le/test_selector.py
 

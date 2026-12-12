@@ -23,7 +23,7 @@ it; it drives a stock upstream build. What it adds:
 | --- | --- | --- |
 | Headless build script + smoke test, run in CI | Proves a stock build can be driven end to end by a script | done |
 | GDB remote-protocol adapter | Lets Ghidra's debugger (or `gdb`) attach to a running DOS program, including 32-bit protected-mode code (DOS4GW and similar) | done (tested with gdb; Ghidra not yet tested) |
-| MCP server | Lets Claude Code and other agents call the debugger as tools | done |
+| MCP server | Lets any MCP-capable AI agent call the debugger as tools | done |
 | State tooling | RAM snapshots (live, from gdb, or from DOSBox-X `.sav` files) and layout-aware diffs | done; framebuffer capture planned |
 | Symbols and traces | Ghidra symbol exports and Watcom maps; executed-address traces with call edges and per-function coverage, marked back in Ghidra | done |
 | Keyboard and mouse input | Scripted key presses and mouse events in emulated time, so a program reaches the same states on every run | done; needs a DOSBox-X build with the agent's `input.keyboard` and `input.mouse` (proposed upstream) |
@@ -61,8 +61,10 @@ What comes next is in [ROADMAP.md](ROADMAP.md).
 
 ## Guide: DOSBox-X plus an AI agent
 
-This walks through the whole setup: build DOSBox-X, hand the debugger to an AI agent (Claude Code
-or any other MCP client) and let the agent work on a DOS program by itself. Nothing needs a window
+This walks through the whole setup: build DOSBox-X, hand the debugger to an AI agent and let the
+agent work on a DOS program by itself. Any agent that speaks the Model Context Protocol (MCP) can
+use it, whichever model or client runs it; agents without MCP can drive the same functions through
+the command line or the Python API (section 9). Nothing needs a window
 or a person at the keyboard. Every step is the same on Linux and Windows unless a step says
 otherwise; use `python` in place of `python3` on Windows.
 
@@ -79,7 +81,8 @@ The second build is what CI tests the extra features against. It is built and te
 so far. On Windows, use the stock build until a DOSBox-X release includes these methods, or run
 the Linux build under WSL.
 
-A build takes about 12 minutes on 4 cores. Check it with the smoke test:
+A build takes about 12 minutes on 4 cores. On Linux x86-64 you can download both builds instead
+(see "Unattended runs" below). Check the build with the smoke test:
 
 ```sh
 tests/smoke/run.sh .dosbox-x            # Windows: python tests/smoke/smoke.py .dosbox-x
@@ -99,16 +102,34 @@ dbxxtender never copies or uploads the program; it only reads it from that folde
 
 ### Step 3: register the MCP server with the agent
 
-The MCP server uses the standard library only. For Claude Code, from the dbxxtender folder:
+The MCP server speaks MCP over stdio and uses the Python standard library only. Every MCP client
+starts it with the same command line:
 
 ```sh
-claude mcp add dbxxtender -- python3 -m dbxxtender mcp --dosbox-tree /abs/path/.dosbox-x-plus
+python3 -m dbxxtender mcp --dosbox-tree /abs/path/.dosbox-x-plus
 ```
 
-On Windows, give the full path to `python.exe` and the Windows path of the build folder. Other MCP
-clients take the same command line: `python3 -m dbxxtender mcp --dosbox-tree <build folder>`, run
-with dbxxtender's folder as the working directory or on `PYTHONPATH`. Restart the agent, and it
-lists the `dos_*` tools (section 8 has the full table).
+run with dbxxtender's folder as the working directory (or on `PYTHONPATH`). Most clients take it as
+a JSON entry like this one; the file and the top-level key (`mcpServers`, `servers`, ...) depend on
+the client, so check its MCP documentation:
+
+```json
+{
+  "mcpServers": {
+    "dbxxtender": {
+      "command": "python3",
+      "args": ["-m", "dbxxtender", "mcp", "--dosbox-tree", "/abs/path/.dosbox-x-plus"],
+      "cwd": "/abs/path/dbxxtender"
+    }
+  }
+}
+```
+
+Clients with a command for it take the same command line; for example
+`<client> mcp add dbxxtender -- python3 -m dbxxtender mcp --dosbox-tree /abs/path/.dosbox-x-plus`
+in clients that have an `mcp add` command. On Windows, give the full path to `python.exe` and the
+Windows path of the build folder. Restart the agent, and it lists the `dos_*` tools (section 8 has
+the full table).
 
 ### Step 4: tell the agent what to do
 
@@ -170,6 +191,58 @@ you can compare from one run to the next:
 - **Everything else:** each tool error says why it failed, so an agent can usually correct itself.
   When DOSBox-X itself fails to start, the error names its log file (`dosbox.log` in the launcher's
   scratch folder).
+
+## Unattended runs (CI, containers, cloud agent sessions)
+
+Nothing in dbxxtender needs a display, a terminal or a person: DOSBox-X runs headless and every
+function is a CLI command, an MCP tool or a Python call. So it works the same on a CI runner, in a
+container, or in a hosted agent session that has a shell (any AI coding agent running in a cloud
+sandbox). What such a machine needs is Python 3.10+, git, and a DOSBox-X build.
+
+**Getting DOSBox-X without building it.** The workflow `.github/workflows/dosbox-build.yml`
+publishes both builds from Step 1, for Linux x86-64 (built on Ubuntu 24.04), as assets of this
+repository's release `dosbox-x-linux`, with the DOSBox-X source of each next to it (GPL-2.0).
+`scripts/get_dosbox.py` downloads one, checks its SHA-256 and unpacks it (a few seconds instead of
+about 12 minutes):
+
+```sh
+python3 scripts/get_dosbox.py .dosbox-x                     # the stock -ai release
+python3 scripts/get_dosbox.py .dosbox-x-plus --variant plus  # with the methods proposed upstream
+```
+
+It finds the release from the checkout's `origin`; give `--repo OWNER/NAME` for a copy without
+one. The build needs its runtime libraries (the list is at the top of `scripts/get_dosbox.py`).
+Building with `scripts/build_dosbox.sh` works too, and is the way on other systems.
+
+**A setup script** for a fresh Ubuntu 24.04 machine or container, run once before the agent starts
+(the network has to reach github.com and the Ubuntu package mirrors):
+
+```sh
+set -e
+sudo apt-get update -qq
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git python3 nasm \
+  libsdl2-2.0-0 libsdl2-net-2.0-0 libpng16-16t64 libpcap0.8t64 libfreetype6 libslirp0 \
+  libxkbfile1 libncurses6 libasound2t64 libxrandr2
+git clone https://github.com/OWNER/dbxxtender.git ~/dbxxtender      # OWNER: this repository's owner
+cd ~/dbxxtender
+python3 scripts/get_dosbox.py .dosbox-x-plus --variant plus
+tests/smoke/run.sh .dosbox-x-plus                                   # optional check, ~20 s
+```
+
+Then register the MCP server as in Step 3 (with `--dosbox-tree ~/dbxxtender/.dosbox-x-plus`), or
+call the CLI directly. Put the DOS program in a folder the session can read; dbxxtender never
+uploads it anywhere.
+
+**Tips for unattended runs:**
+
+- One DOSBox-X instance per session. Each `dos_start` or CLI command starts its own, so several
+  agents or jobs can run side by side on one machine.
+- Running tools give up after a time limit (`timeout_ms` in the MCP tools, `--timeout` on the
+  long-running CLI commands), so a program that never reaches its breakpoint can't hold the job.
+  Put an overall limit on the job as well (for example `timeout 600 python3 -m dbxxtender ...`).
+- Results that should compare across runs need fixed cycles and a saved start state (Step 5).
+- Exit codes are meaningful: the tests and `replay` return non-zero on a mismatch, so a CI step can
+  gate on them.
 
 ## Usage
 
@@ -516,12 +589,7 @@ it in a fresh DOSBox-X and exits 1, listing what differs, if the machine does no
 ### 8. Let an AI agent debug through MCP
 
 `python3 -m dbxxtender mcp --dosbox-tree .dosbox-x` serves MCP tools on stdin/stdout (standard
-library only, no extra packages). To add it to Claude Code:
-
-```sh
-claude mcp add dbxxtender -- python3 -m dbxxtender mcp --dosbox-tree /abs/path/.dosbox-x
-```
-
+library only, no extra packages), for any MCP client; Step 3 of the guide shows how to register it
 (run from the repo folder, or set `PYTHONPATH` to it). One program runs at a time:
 
 | Tool | What it does |
