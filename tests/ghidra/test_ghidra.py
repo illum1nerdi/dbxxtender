@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -43,9 +44,14 @@ def run_ghidra(exe: Path, work: Path, addresses: list[int], symbol_file: Path) -
     project = work / "ghidra-project"
     project.mkdir()
     headless = GHIDRA / "support" / ("analyzeHeadless.bat" if os.name == "nt" else "analyzeHeadless")
+    # One script folder: analyzeHeadless.bat splits arguments at ';', so "a;b" can't be passed.
+    scripts = work / "scripts"
+    scripts.mkdir()
+    for source in [*Path(__file__).parent.glob("*.java"), *(REPO / "ghidra_scripts").glob("*.java")]:
+        shutil.copy(source, scripts / source.name)
     result = subprocess.run(
         [str(headless), str(project), "dbxx", "-import", str(exe), "-loader", "LeLoader",
-         "-scriptPath", f"{Path(__file__).parent};{REPO / 'ghidra_scripts'}",
+         "-scriptPath", str(scripts),
          "-postScript", "DumpLayout.java", *[f"{a:x}" for a in addresses],
          "-postScript", "ExportSymbols.java", str(symbol_file), "-deleteProject"],
         capture_output=True, text=True, timeout=900)
