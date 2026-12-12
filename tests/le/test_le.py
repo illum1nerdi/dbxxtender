@@ -1,6 +1,6 @@
 """LE (DOS/4GW-style) program test: object table parsing, object location, gdb speaking the
 program's static addresses, symbols (from the linker map) in gdb and the MCP tools, and traces
-(coverage and call edges) from the command line and the MCP server.
+(coverage and call edges), sampling and run-until from the command line and the MCP server.
 
 Usage: python3 tests/le/test_le.py <dosbox-x tree>
 Needs Open Watcom ($WATCOM or .watcom, see scripts/get_watcom.py) to build the test program, and
@@ -8,6 +8,7 @@ gdb (or $GDB). Exit code 0 means every check passed.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -183,6 +184,39 @@ def trace_checks(runtime: Path, work: Path, symbols: dict[str, int]) -> None:
           f"{tick_calls} calls, {counts.get(symbols['tick_'], 0)} entries")
 
 
+def sample_checks(runtime: Path, work: Path) -> None:
+    common = ["--dosbox-tree", str(TREE), "--dir", str(runtime), "--program", "LE32.EXE", "--le",
+              "--symbols", str(runtime / "LE32.MAP"), "--watch", "_counter", "--watch", "m=_marker:u16:2"]
+    env = dict(os.environ, PYTHONPATH=str(REPO))
+    out = work / "samples.tsv"
+    result = subprocess.run([sys.executable, "-m", "dbxxtender", "sample", *common, "--at", "tick_",
+                             "--count", "50", "--until", "_counter == 6", "--out", str(out)],
+                            cwd=str(REPO), capture_output=True, text=True, timeout=600, env=env)
+    print(result.stdout + result.stderr, flush=True)
+    rows = [line.split("\t") for line in out.read_text().splitlines()] if out.exists() else []
+    check("sample writes a TSV with a column per value", bool(rows) and rows[0] == [
+        "sample", "pc", "pc_symbol", "_counter", "m[0]", "m[1]"], str(rows[:1]))
+    counters = [int(r[3]) for r in rows[2:]]
+    check("sampling at tick_ sees the counter go up by one per call", counters == list(range(len(counters)))
+          and all(r[2] == "tick_" for r in rows[2:]), str(counters))
+    check("--until stops at the first sample where it holds", counters[-1:] == [6], str(counters))
+    check("array watch decodes the marker", bool(rows[1:]) and rows[1][4:6] == [str(0x32), str(0xC0DE)],
+          str(rows[1:2]))
+
+    result = subprocess.run([sys.executable, "-m", "dbxxtender", "until", *common, "--until", "_counter >= 300"],
+                            cwd=str(REPO), capture_output=True, text=True, timeout=600, env=env)
+    print(result.stdout[-1500:] + result.stderr[-1500:], flush=True)
+    try:
+        data = json.loads(result.stdout)
+    except ValueError:
+        data = {}
+    check("until stops when the condition first holds", result.returncode == 0 and data.get("condition_met")
+          and data.get("values", {}).get("_counter") == 300, str(data.get("values")))
+    check("until stops at the instruction that made it true (inside tick_)",
+          str(data.get("registers", {}).get("pc_symbol", "")).startswith("tick_"),
+          str(data.get("registers", {}).get("pc_symbol")))
+
+
 def mcp_checks(runtime: Path, work: Path, symbols: dict[str, int]) -> None:
     sys.path.insert(0, str(REPO / "tests" / "mcp"))
     saved = sys.argv
@@ -233,6 +267,14 @@ def mcp_checks(runtime: Path, work: Path, symbols: dict[str, int]) -> None:
         check("MCP: dos_trace reports covered functions by name", ok and traced["instructions"] == 2000
               and "tick_" in names and "never_" not in names, str(traced)[:300])
         check("MCP: dos_trace writes the JSON file", (work / "mcp-trace.json").exists())
+        ok, sampled = client.call("dos_sample", watch=["_counter"], every=500, count=4)
+        values = [r["_counter"] for r in sampled.get("rows", [])] if ok else []
+        check("MCP: dos_sample every N instructions", ok and len(values) == 5
+              and all(b > a for a, b in zip(values, values[1:])), str(values))
+        target = values[-1] + 25 if values else 0
+        ok, until = client.call("dos_run_until", watch=["_counter"], condition=f"_counter == {target}")
+        check("MCP: dos_run_until stops on the condition", ok and until.get("condition_met")
+              and until["values"]["_counter"] == target, str(until)[:300])
         client.call("dos_stop")
     finally:
         client.close()
@@ -246,6 +288,7 @@ def main() -> int:
     offline_checks(runtime / "LE32.EXE")
     gdb_checks(runtime, work, symbols)
     trace_checks(runtime, work, symbols)
+    sample_checks(runtime, work)
     mcp_checks(runtime, work, symbols)
     print("RESULT:", "OK" if not failures else "FAILED " + ", ".join(failures))
     return 0 if not failures else 1

@@ -5,6 +5,9 @@
     python3 -m dbxxtender diff A.dbxsnap B.sav [--layout fields.txt --base 0x123456] [--json]
     python3 -m dbxxtender trace --dosbox-tree .dosbox-x --dir ./runtime --program GAME.EXE \
         --instructions 1000000 --out trace.json [--le] [--symbols FILE] [--start ADDR] [--range A:B]
+    python3 -m dbxxtender sample ... --watch health=0x1A2B40:s16 (--every N | --at ADDR | --interval-ms MS) \
+        --count 100 [--until EXPR] --out samples.tsv
+    python3 -m dbxxtender until ... --watch health=0x1A2B40:s16 --until "health < 50"
 
 Starts DOSBox-X headless, starts the program stopped at its entry point, and serves the GDB
 remote protocol on 127.0.0.1:<port> until gdb kills or detaches (or Ctrl-C here).
@@ -111,17 +114,67 @@ def _start_target(args: argparse.Namespace) -> tuple[HeadlessDosbox, "Target"]:
     return box, Target(box.client, session.id, box.agent.MemoryAddress, args.pm_cs_base, symbols=table)
 
 
+def _run_to_start(args: argparse.Namespace, target: "Target") -> bool:
+    if args.start is None:
+        return True
+    target.add_breakpoint(args.start, once=True)
+    stop = target.run(args.timeout * 1000)
+    if stop.get("reason") != "breakpoint":
+        print(f"dbxxtender: did not reach {args.start}: {stop}", file=sys.stderr)
+        return False
+    return True
+
+
+def _watches(args: argparse.Namespace, target: "Target") -> list:
+    from . import sample  # noqa: PLC0415
+
+    watches = []
+    if args.layout:
+        base = target.resolve(args.base) if args.base is not None else 0
+        watches += sample.from_layout(snapshot.load_layout(args.layout), base)
+    watches += [sample.parse_watch(text, target.resolve) for text in args.watch]
+    if not watches:
+        raise SystemExit("dbxxtender: give --watch or --layout")
+    return watches
+
+
+def cmd_sample(args: argparse.Namespace) -> int:
+    from . import sample  # noqa: PLC0415
+
+    box, target = _start_target(args)
+    with box:
+        if not _run_to_start(args, target):
+            return 1
+        watches = _watches(args, target)
+        until = sample.Condition(args.until) if args.until else None
+        rows, stop = sample.sample(target, watches, args.count, every=args.every, at=args.at,
+                                   interval_ms=args.interval_ms, until=until, timeout_ms=args.timeout * 1000)
+        sample.write_tsv(args.out, rows, watches)
+    print(f"dbxxtender: {len(rows)} samples; stopped: {stop.get('reason')}"
+          f"{' (condition met)' if stop.get('condition_met') else ''}; wrote {args.out}", flush=True)
+    return 0
+
+
+def cmd_until(args: argparse.Namespace) -> int:
+    from . import sample  # noqa: PLC0415
+
+    box, target = _start_target(args)
+    with box:
+        if not _run_to_start(args, target):
+            return 1
+        result = sample.run_until(target, sample.Condition(args.until), _watches(args, target),
+                                  timeout_ms=args.timeout * 1000)
+    print(json.dumps(result, indent=1))
+    return 0 if result.get("condition_met") else 2
+
+
 def cmd_trace(args: argparse.Namespace) -> int:
     from . import trace  # noqa: PLC0415
 
     box, target = _start_target(args)
     with box:
-        if args.start is not None:
-            target.add_breakpoint(args.start, once=True)
-            stop = target.run(args.timeout * 1000)
-            if stop.get("reason") != "breakpoint":
-                print(f"dbxxtender: did not reach {args.start}: {stop}", file=sys.stderr)
-                return 1
+        if not _run_to_start(args, target):
+            return 1
         ranges = trace.parse_ranges(args.range, target.resolve)
         result = trace.record(target, args.instructions, ranges, chunk=args.chunk,
                               keep_events=args.events, timeout_ms=args.timeout * 1000)
@@ -173,27 +226,57 @@ def main(argv: list[str] | None = None) -> int:
     dif.add_argument("--le", metavar="EXE", help="LE executable, needed when --symbols is a Watcom map")
     dif.set_defaults(func=cmd_diff)
 
+    def program_options(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--dosbox-tree", required=True, help="DOSBox-X source tree with src/dosbox-x built")
+        p.add_argument("--dir", required=True, help="folder mounted as C: that holds the program")
+        p.add_argument("--program", required=True, help="8.3 DOS file name to start, e.g. GAME.EXE")
+        p.add_argument("arguments", nargs="*", help="arguments for the DOS program")
+        p.add_argument("--le", action="store_true", help="LE executable: start at its LE entry point and "
+                       "use static addresses")
+        p.add_argument("--symbols", metavar="FILE", help="symbol file: names in addresses and output")
+        p.add_argument("--pm-cs-base", type=lambda v: int(v, 0), default=0,
+                       help="linear base of the protected-mode code segment (default 0)")
+        p.add_argument("--start", metavar="ADDR", help="run to this address (or symbol) first")
+        p.add_argument("--timeout", type=int, default=120, help="seconds to wait for each step (default 120)")
+        p.add_argument("--cycles", default="max", help="DOSBox-X cycles setting (default max)")
+        p.add_argument("--memsize", type=int, default=16, help="guest RAM in MB (default 16)")
+
+    def watch_options(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--watch", action="append", default=[], metavar="NAME=ADDR:TYPE[:COUNT]",
+                       help="a value to watch (repeatable): NAME=ADDR[:TYPE[:COUNT]] or SYMBOL[:TYPE[:COUNT]]; "
+                            "types u8 s8 u16 s16 u32 (default) s32 f32 bytes:N")
+        p.add_argument("--layout", help="layout file of fields to watch ('name offset type [count]')")
+        p.add_argument("--base", help="address (or symbol) the layout's offsets are relative to")
+
     tr = sub.add_parser("trace", help="record executed addresses and call edges (coverage) to JSON")
-    tr.add_argument("--dosbox-tree", required=True, help="DOSBox-X source tree with src/dosbox-x built")
-    tr.add_argument("--dir", required=True, help="folder mounted as C: that holds the program")
-    tr.add_argument("--program", required=True, help="8.3 DOS file name to start, e.g. GAME.EXE")
-    tr.add_argument("arguments", nargs="*", help="arguments for the DOS program")
-    tr.add_argument("--le", action="store_true", help="LE executable: start at its LE entry point and "
-                    "record static addresses")
-    tr.add_argument("--symbols", metavar="FILE", help="symbol file: names addresses, calls and functions")
-    tr.add_argument("--pm-cs-base", type=lambda v: int(v, 0), default=0,
-                    help="linear base of the protected-mode code segment (default 0)")
-    tr.add_argument("--start", metavar="ADDR", help="run to this address (or symbol) before recording")
+    program_options(tr)
     tr.add_argument("--instructions", type=int, required=True, help="how many instructions to record")
     tr.add_argument("--chunk", type=int, help="instructions per agent trace (default: the agent's maximum)")
     tr.add_argument("--range", action="append", default=[], metavar="START:END",
                     help="only keep addresses in START:END or START+LENGTH (repeatable; symbols allowed)")
     tr.add_argument("--events", action="store_true", help="also write every kept address in order")
-    tr.add_argument("--timeout", type=int, default=120, help="seconds to wait for each step (default 120)")
     tr.add_argument("--out", required=True, help="JSON file to write")
-    tr.add_argument("--cycles", default="max", help="DOSBox-X cycles setting (default max)")
-    tr.add_argument("--memsize", type=int, default=16, help="guest RAM in MB (default 16)")
     tr.set_defaults(func=cmd_trace)
+
+    sa = sub.add_parser("sample", help="sample watched values every N instructions, at an address, "
+                        "or on a timer, to TSV")
+    program_options(sa)
+    watch_options(sa)
+    when = sa.add_mutually_exclusive_group(required=True)
+    when.add_argument("--every", type=int, metavar="N", help="sample every N instructions")
+    when.add_argument("--at", metavar="ADDR", help="sample each time execution reaches ADDR (or symbol)")
+    when.add_argument("--interval-ms", type=int, metavar="MS", help="sample every MS milliseconds of wall time")
+    sa.add_argument("--count", type=int, required=True, help="how many samples after the first")
+    sa.add_argument("--until", metavar="EXPR", help="stop once EXPR (over watch names) holds at a sample")
+    sa.add_argument("--out", required=True, help="TSV file to write")
+    sa.set_defaults(func=cmd_sample)
+
+    un = sub.add_parser("until", help="run until a condition over watched values holds (exit code 2 if it "
+                        "never does)")
+    program_options(un)
+    watch_options(un)
+    un.add_argument("--until", required=True, metavar="EXPR", help='condition, e.g. "health < 50"')
+    un.set_defaults(func=cmd_until)
 
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,

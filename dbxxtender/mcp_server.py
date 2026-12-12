@@ -40,6 +40,17 @@ ADDRESS = {"type": ["integer", "string"],
            "description": "address: integer, hex string like 0x1A2B, or a symbol name like main or main+0x10"}
 
 
+WATCHES = {
+    "watch": {"type": "array", "items": {"type": "string"},
+              "description": "values to watch: 'NAME=ADDRESS[:TYPE[:COUNT]]' or 'SYMBOL[:TYPE[:COUNT]]'; "
+                             "types u8 s8 u16 s16 u32 (default) s32 f32 bytes:N"},
+    "layout": {"type": "string", "description": "layout file of fields to watch ('name offset type [count]')"},
+    "base": {**ADDRESS, "description": "address the layout's offsets are relative to"},
+}
+CONDITION = {"type": "string", "description": "expression over watch names: numbers, comparisons, and/or/not, "
+             "arithmetic, bitwise operators, name[i] for arrays"}
+
+
 def _schema(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
     return {"type": "object", "properties": properties, "required": required or []}
 
@@ -118,6 +129,21 @@ class DosDebugServer:
                          "top": {"type": "integer", "description": "how many addresses and calls to "
                                  "return (default 20)"}}, ["instructions"]),
                 self.trace),
+            "dos_sample": (
+                "Record watched values at chosen moments: every `every` instructions, each time execution "
+                "reaches `at`, or every `interval_ms` of wall time; `count` samples after the first. "
+                "Stops early when `until` holds. `path` also writes TSV.",
+                _schema({**WATCHES, "count": {"type": "integer"}, "every": {"type": "integer"}, "at": ADDRESS,
+                         "interval_ms": {"type": "integer"}, "until": CONDITION,
+                         "path": {"type": "string", "description": "write the samples as TSV here"}},
+                        ["count"]),
+                self.sample),
+            "dos_run_until": (
+                "Run until a condition over watched values holds (for example 'health < 50'). Watches "
+                "every byte the condition reads, so it stops at the instruction that made it true; "
+                "returns the values and registers. Gives up after timeout_ms (default 60000).",
+                _schema({**WATCHES, "condition": CONDITION, "timeout_ms": {"type": "integer"}}, ["condition"]),
+                self.run_until),
             "dos_symbol": (
                 "Look up a symbol name (returns its address) or an address (returns the symbol and offset).",
                 _schema({"query": ADDRESS}, ["query"]), self.symbol),
@@ -166,6 +192,36 @@ class DosDebugServer:
             raise RuntimeError("no symbol file loaded: pass symbols to dos_start")
         address = t.resolve(a["query"])
         return {"address": address, "symbol": t.name(address)}
+
+    def _watches(self, a: dict[str, Any]) -> list[Any]:
+        from . import sample as samplemod  # noqa: PLC0415
+
+        t = self._t()
+        watches = []
+        if a.get("layout"):
+            watches += samplemod.from_layout(snapshot.load_layout(a["layout"]), t.resolve(a.get("base", 0)))
+        watches += [samplemod.parse_watch(text, t.resolve) for text in a.get("watch", [])]
+        if not watches:
+            raise ValueError("give watch or layout")
+        return watches
+
+    def sample(self, a: dict[str, Any]) -> Any:
+        from . import sample as samplemod  # noqa: PLC0415
+
+        t, watches = self._t(), self._watches(a)
+        until = samplemod.Condition(a["until"]) if a.get("until") else None
+        rows, stop = samplemod.sample(t, watches, int(a["count"]), every=a.get("every"), at=a.get("at"),
+                                      interval_ms=a.get("interval_ms"), until=until)
+        if a.get("path"):
+            samplemod.write_tsv(a["path"], rows, watches)
+        return {"rows": rows[:500], "row_count": len(rows), "stop": stop}
+
+    def run_until(self, a: dict[str, Any]) -> Any:
+        from . import sample as samplemod  # noqa: PLC0415
+
+        t = self._t()
+        return samplemod.run_until(t, samplemod.Condition(a["condition"]), self._watches(a),
+                                   timeout_ms=int(a.get("timeout_ms", 60000)))
 
     def trace(self, a: dict[str, Any]) -> Any:
         from . import trace as tracemod  # noqa: PLC0415
