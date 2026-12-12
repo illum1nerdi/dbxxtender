@@ -247,7 +247,36 @@ analyzeHeadless <project> <name> -process GAME.EXE -noanalysis \
 From Python: `dbxxtender.trace.record(target, instructions, ranges)` returns the counts, call edges
 and stop reason; `Trace.save()` and `trace.load()` write and read the JSON.
 
-### 6. Let an AI agent debug through MCP
+### 6. Sample values and run until a condition holds
+
+Watch a few values (a symbol, an address with a type, or a layout file's fields) and record them
+as the program runs, to TSV:
+
+```sh
+python3 -m dbxxtender sample --dosbox-tree .dosbox-x --dir ./runtime --program GAME.EXE --le \
+    --symbols game.sym --watch health=player+0x10:s16 --watch frame_count \
+    --at end_frame --count 600 --out frames.tsv
+```
+
+`--at ADDR` samples each time execution reaches an address (a once-per-frame function gives one row
+per frame); `--every N` samples every N instructions, exactly (the agent's CPU trace counts them);
+`--interval-ms MS` samples on a wall-clock timer. `--until EXPR` stops at the first sample where a
+condition holds. Watches are `NAME=ADDRESS[:TYPE[:COUNT]]` or `SYMBOL[:TYPE[:COUNT]]` (types as in
+layouts, default `u32`), or `--layout FILE --base ADDR`.
+
+To stop the moment something happens, `until` puts value-change watchpoints on every byte the
+condition reads, lets the program run at full speed, and re-checks the condition at each change:
+
+```sh
+python3 -m dbxxtender until ... --layout player.layout --base player --until "health < 50"
+```
+
+It prints the values and registers as JSON (exit code 2 if the condition never held before
+`--timeout`). Conditions use watch names, numbers, comparisons, `and`/`or`/`not`, arithmetic and
+bitwise operators and `name[i]`; dotted names like `player.health` are just field names. From
+Python: `dbxxtender.sample.sample()`, `run_until()` and `run_instructions()`.
+
+### 7. Let an AI agent debug through MCP
 
 `python3 -m dbxxtender mcp --dosbox-tree .dosbox-x` serves MCP tools on stdin/stdout (standard
 library only, no extra packages). To add it to Claude Code:
@@ -268,6 +297,8 @@ claude mcp add dbxxtender -- python3 -m dbxxtender mcp --dosbox-tree /abs/path/.
 | `dos_break` / `dos_watch` / `dos_breakpoints` / `dos_delete_breakpoint` | Execution breakpoints and value-change watchpoints by linear address |
 | `dos_snapshot` / `dos_diff` | Save RAM and registers; diff two snapshots or `.sav` files with an optional layout; changed ranges are named from the symbol file |
 | `dos_trace` | Record `instructions` instructions: per-function coverage, hottest addresses and call edges; optional `ranges` and a JSON `path` for MarkCoverage.java |
+| `dos_sample` | Record watched values every N instructions, at an address, or on a timer; optional `until` and TSV `path` |
+| `dos_run_until` | Run until a condition over watched values holds; stops at the instruction that made it true |
 | `dos_symbol` | Look up a symbol's address, or the symbol at an address |
 | `dos_stop` | End the program and DOSBox-X |
 
@@ -275,7 +306,7 @@ Addresses accept integers, hex strings or, with a symbol file, names like `main`
 With `le: true`, addresses inside an LE program's objects are its static ones (see `--le` above).
 Errors come back as tool errors with the reason, so the agent can correct itself.
 
-### 7. Drive DOSBox-X from your own script
+### 8. Drive DOSBox-X from your own script
 
 Scripts can also talk to the agent directly. `dbxxtender/launcher.py` starts DOSBox-X headless and
 returns the agent client that ships in the DOSBox-X tree (`.dosbox-x/client/python/dosbox_agent`):
@@ -306,11 +337,12 @@ test below on each push to main and each pull request, on both Ubuntu and Window
   watchpoint and interrupts with Ctrl-C.
 - **Snapshots**: two snapshots one loop iteration apart, diffed against a layout; a synthetic `.sav`.
 - **MCP**: speaks the protocol over stdio and runs every tool against the same program.
-- **Symbols** and **trace recorder**: offline tests (the second against a fake agent: chunking,
-  segment bases, ranges, call edges).
+- **Symbols**, **trace recorder** and **sampling**: offline tests (the last two against a fake
+  agent: chunking, segment bases, ranges, call edges, exact instruction counts, conditions).
 - **LE program**: `tests/programs/le32.c`, built with Open Watcom and run under DOSBox-X's DOS/4GW;
   object location, gdb on static addresses, symbols from the linker map, a 25000-instruction trace
-  with coverage and call edges, and the MCP tools by name.
+  with coverage and call edges, sampling at a function and run-until on a counter, and the MCP
+  tools by name.
 - **Ghidra**: headless Ghidra with the LE loader imports the same program; its layout and bytes must
   agree with the adapter, exported symbols must load, and MarkCoverage.java must mark a recorded
   trace's functions.

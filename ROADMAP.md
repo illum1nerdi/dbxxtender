@@ -23,6 +23,7 @@ requests to `joncampbell123/dosbox-x` branch `main-ai` so dbxxtender keeps runni
 | Headless Ghidra (12.1.3 + ghidra-lx-loader) imports the LE test program; its layout and bytes agree with the adapter | PR #7 |
 | Symbols: Ghidra export script, Watcom maps, names in gdb, MCP and diffs | PR #8 |
 | Trace and coverage: executed addresses, call edges and per-function coverage to JSON (`trace`, `dos_trace`), MarkCoverage.java for Ghidra | PR #9 |
+| Sampling (every N instructions, at an address, on a timer) to TSV and run-until a condition (`sample`, `until`, `dos_sample`, `dos_run_until`) | PR #10 |
 
 ## Phase 1: observe the original program
 
@@ -41,8 +42,10 @@ Snapshots, diffs and the MCP server are done (see above).
    and call edges over a window (stitched from agent traces), filtered by address range, as JSON;
    `ghidra_scripts/MarkCoverage.java` marks covered functions. Follow-on, not started: an INT 21h
    and DPMI call log.
-4. **Sampling and wait-on-condition**. Sample a watch list (layout fields) every N instructions or
-   per frame to TSV, and "run until expression" (for example, until `player.health < 50`).
+4. **Sampling and wait-on-condition**: done. `sample` records watched values (symbols, typed
+   addresses or layout fields) every N instructions, at an address (per frame) or on a timer, to
+   TSV; `until` runs until an expression such as `player.health < 50` holds, using value-change
+   watchpoints so the program runs at full speed in between.
 5. **Cross-program state comparison**. A documented dump format (layout-described structures) that
    a native rebuild or a decompiled port can also write, so the original and the new program can be
    diffed at matching moments.

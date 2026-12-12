@@ -62,6 +62,9 @@ jobs:
       - name: Trace recorder test (fake agent)
         run: python3 tests/trace/test_trace.py
 
+      - name: Sampling and condition test (offline)
+        run: python3 tests/sample/test_sample.py
+
       - name: LE program test (object map, gdb with static addresses)
         run: python3 tests/le/test_le.py .dosbox-x
 
@@ -145,6 +148,9 @@ jobs:
 
       - name: Trace recorder test (fake agent)
         run: python tests/trace/test_trace.py
+
+      - name: Sampling and condition test (offline)
+        run: python tests/sample/test_sample.py
 
       - name: LE program test (object map, gdb with static addresses)
         run: python tests/le/test_le.py .dosbox-x
