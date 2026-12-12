@@ -25,6 +25,7 @@ requests to `joncampbell123/dosbox-x` branch `main-ai` so dbxxtender keeps runni
 | Trace and coverage: executed addresses, call edges and per-function coverage to JSON (`trace`, `dos_trace`), MarkCoverage.java for Ghidra | PR #9 |
 | Sampling (every N instructions, at an address, on a timer) to TSV and run-until a condition (`sample`, `until`, `dos_sample`, `dos_run_until`) | PR #10 |
 | State dumps for comparing an original with a rebuild: `dbxx-state 1` format, spec files, `dump`/`compare`, C writer `include/dbxx_state.h` | PR #11 |
+| Real-mode MZ programs (`--mz`, static addresses as Ghidra's MZ loader shows them, 16-bit Watcom maps) and a second extender (DOS/32A) in CI | PR #12 |
 
 ## Phase 1: observe the original program
 
@@ -60,8 +61,10 @@ Snapshots, diffs and the MCP server are done (see above).
 
 ## Phase 4: breadth
 
-8. **More program types in the test suite**: real-mode `.EXE` with relocations, a DOS/4GW-style LE
-    executable built from source, and other extenders, so each memory model is covered in CI.
+8. **More program types in the test suite**: done for real-mode `.EXE` with relocations (`--mz`;
+   checked against Ghidra's MZ loader), the LE program under DOS/4GW and under DOS/32A. Not yet:
+   PMODE/W, which places the program at a different address on each run (so the two-instance entry
+   run in `leload` can't find it again; needs a single-instance approach), and CauseWay's own format.
 9. **Windows support**: done (see above).
 
 ## Upstream pull requests to DOSBox-X `main-ai`

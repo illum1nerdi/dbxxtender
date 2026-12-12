@@ -162,6 +162,16 @@ Ghidra script reports the memory blocks, the functions found and the bytes at th
 bytes must match, and at fixup sites the value Ghidra relocated to the static bases must map to
 the value the extender relocated, through the adapter's object map.
 
+#### Real-mode `.EXE` programs (`--mz`)
+
+DOS loads an MZ program at whatever segment follows its PSP and patches its segment relocations to
+match; Ghidra's MZ loader puts the same image at `1000:0000`. With `--mz` (MCP: `mz: true`) the
+adapter reads the load segment at the entry point and speaks Ghidra's addresses: static address =
+`0x10000 + segment * 16 + offset`, segments relative to the image as 16-bit Watcom maps write them.
+`tests/formats/test_formats.py` checks this on a large-model test program (`tests/programs/mz16.c`)
+and the Ghidra test compares Ghidra's MZ import with live memory, relocated segments included. The
+same test file runs the LE program under a second extender, DOS/32A.
+
 #### Symbols
 
 `--symbols FILE` (gdb), `symbols` (MCP `dos_start`) and `diff --symbols FILE` load names for
@@ -172,7 +182,8 @@ addresses. Two formats are read:
   length, other labels unsized. Headless:
   `analyzeHeadless <project dir> <project> -process <program> -noanalysis -scriptPath ghidra_scripts -postScript ExportSymbols.java out.sym`;
   in the GUI, run it from the Script Manager.
-* an Open Watcom linker map, for LE programs together with `--le` (the map gives object:offset).
+* an Open Watcom linker map, for LE programs together with `--le` (the map gives object:offset), or
+  for real-mode programs with `--mz` (segment:offset).
 
 Symbols use the same addresses as gdb: static ones inside LE objects with `--le`, linear
 otherwise. With symbols loaded, gdb's console shows where each `continue` stopped
@@ -312,7 +323,7 @@ claude mcp add dbxxtender -- python3 -m dbxxtender mcp --dosbox-tree /abs/path/.
 
 | Tool | What it does |
 | --- | --- |
-| `dos_start` | Start a program (`dir`, `program`, optional `arguments`, `memsize_mb`, `pm_cs_base`, `le`, `symbols`) in a fresh headless DOSBox-X, stopped at its first instruction (its LE entry point with `le: true`) |
+| `dos_start` | Start a program (`dir`, `program`, optional `arguments`, `memsize_mb`, `pm_cs_base`, `le`, `mz`, `symbols`) in a fresh headless DOSBox-X, stopped at its first instruction (its LE entry point with `le: true`) |
 | `dos_registers` | CPU registers as integers, plus `pc` (static address), `pc_linear`, `pc_symbol` and `cpu_mode` |
 | `dos_read_memory` / `dos_write_memory` | Linear (or physical) memory as hex, up to 64 KB per read |
 | `dos_step` | Execute `count` instructions |
@@ -368,9 +379,11 @@ test below on each push to main and each pull request, on both Ubuntu and Window
   with coverage and call edges, sampling at a function and run-until on a counter, a state dump
   compared against `tests/programs/rebuild.c` (built with `dbxx_state.h`, run under DOS/4GW), and the
   MCP tools by name.
+- **Program types**: a real-mode large-model MZ program (Target API, gdb, a real-mode trace) and the LE
+  program under DOS/32A.
 - **Ghidra**: headless Ghidra with the LE loader imports the same program; its layout and bytes must
   agree with the adapter, exported symbols must load, and MarkCoverage.java must mark a recorded
-  trace's functions.
+  trace's functions; the MZ loader's import of the real-mode program must agree with live memory.
 
 ## Game data
 

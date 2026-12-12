@@ -75,6 +75,8 @@ class DosDebugServer:
                     "le": {"type": "boolean", "description": "the program is an LE (DOS/4GW-style) "
                            "executable: run to its LE entry point and use the static addresses of its "
                            "objects, as Ghidra shows them (takes a few seconds longer)"},
+                    "mz": {"type": "boolean", "description": "the program is a real-mode MZ executable: use "
+                           "static addresses as Ghidra's MZ loader shows them (image at 1000:0000)"},
                     "symbols": {"type": "string", "description": "symbol file: '<hex address> <name> "
                                 "[size]' lines (ghidra_scripts/ExportSymbols.java writes these) or an "
                                 "Open Watcom .map for an LE program"},
@@ -178,7 +180,8 @@ class DosDebugServer:
         self.memsize_mb = int(a.get("memsize_mb", 16))
         program, arguments = a["program"], list(a.get("arguments", []))
         exe = Path(a["dir"]) / program
-        table = symbolmod.load(a["symbols"], exe if a.get("le") else None) if a.get("symbols") else None
+        table = (symbolmod.load(a["symbols"], exe if a.get("le") or a.get("mz") else None)
+                 if a.get("symbols") else None)
 
         def make_box() -> HeadlessDosbox:
             return HeadlessDosbox(self.dosbox_tree, Path(a["dir"]), memsize_mb=self.memsize_mb)
@@ -190,6 +193,13 @@ class DosDebugServer:
                                           memory_size=self.memsize_mb * 1024 * 1024)
             self.target = Target(self.box.client, stop.session.id, self.box.agent.MemoryAddress,
                                  stop.code_base, object_map=stop.object_map, symbols=table)
+        elif a.get("mz"):
+            from . import mz  # noqa: PLC0415
+
+            self.box = make_box().start()
+            session, object_map = mz.start(self.box, program, arguments, exe)
+            self.target = Target(self.box.client, session.id, self.box.agent.MemoryAddress, 0,
+                                 object_map=object_map, symbols=table)
         else:
             self.box = make_box().start()
             session = self.box.client.start(program, arguments)

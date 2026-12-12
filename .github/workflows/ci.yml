@@ -71,6 +71,9 @@ jobs:
       - name: LE program test (object map, gdb with static addresses)
         run: python3 tests/le/test_le.py .dosbox-x
 
+      - name: Program types test (real-mode MZ, DOS/32A)
+        run: python3 tests/formats/test_formats.py .dosbox-x
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -160,6 +163,9 @@ jobs:
 
       - name: LE program test (object map, gdb with static addresses)
         run: python tests/le/test_le.py .dosbox-x
+
+      - name: Program types test (real-mode MZ, DOS/32A)
+        run: python tests/formats/test_formats.py .dosbox-x
 
       - uses: actions/setup-java@v4
         with:

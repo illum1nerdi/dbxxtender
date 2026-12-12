@@ -70,7 +70,20 @@ def main() -> int:
     check("Watcom map: object:offset becomes base + offset",
           watcom.resolve("tick_") == 0x10010 and watcom.resolve("_counter") == 0x20080)
 
+    map16 = "Open Watcom Linker\n                        +------------+\n                        |   Memory Map   |\n" \
+            "0000:0000+     tick_\n0000:001d      main_\n004b:0066+     _counter\n"
+    real = symbols.SymbolTable(symbols.parse_watcom_map16(map16, 0x10000))
+    check("16-bit Watcom map: seg:off becomes 0x10000 + seg*16 + off",
+          real.resolve("tick_") == 0x10000 and real.resolve("main_") == 0x1001D
+          and real.resolve("_counter") == 0x10516)
+
     with tempfile.TemporaryDirectory() as tmp:
+        mz_exe = Path(tmp) / "PROG.EXE"
+        mz_exe.write_bytes(b"MZ" + bytes(62))
+        mz_map = Path(tmp) / "prog16.map"
+        mz_map.write_text(map16)
+        check("load() reads a 16-bit map given a real-mode MZ executable",
+              symbols.load(mz_map, mz_exe).resolve("_counter") == 0x10516)
         path = Path(tmp) / "syms.txt"
         path.write_text(PLAIN)
         check("load() picks the plain format", len(symbols.load(path)) == 5)

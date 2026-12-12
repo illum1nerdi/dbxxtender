@@ -37,6 +37,8 @@ def cmd_gdb(args: argparse.Namespace) -> int:
         from . import symbols  # noqa: PLC0415
 
         le_for_map = (Path(args.le) if args.le else Path(args.dir) / args.program) if args.le is not None else None
+        if args.mz:
+            le_for_map = Path(args.dir) / args.program
         table = symbols.load(args.symbols, le_for_map)
         print(f"dbxxtender: {len(table)} symbols from {args.symbols}", flush=True)
     pm_cs_base, object_map = args.pm_cs_base, None
@@ -47,6 +49,13 @@ def cmd_gdb(args: argparse.Namespace) -> int:
         box, stop = run_to_entry(make_box, args.program, args.arguments, str(le_path),
                                  memory_size=args.memsize * 1024 * 1024)
         session, pm_cs_base, object_map = stop.session, stop.code_base, stop.object_map
+        for line in object_map.describe().splitlines():
+            print(f"dbxxtender: {line}", flush=True)
+    elif args.mz:
+        from . import mz  # noqa: PLC0415
+
+        box = make_box().start()
+        session, object_map = mz.start(box, args.program, args.arguments, Path(args.dir) / args.program)
         for line in object_map.describe().splitlines():
             print(f"dbxxtender: {line}", flush=True)
     else:
@@ -104,7 +113,13 @@ def _start_target(args: argparse.Namespace) -> tuple[HeadlessDosbox, "Target"]:
     if args.symbols:
         from . import symbols  # noqa: PLC0415
 
-        table = symbols.load(args.symbols, exe if args.le else None)
+        table = symbols.load(args.symbols, exe if (args.le or args.mz) else None)
+    if args.mz:
+        from . import mz  # noqa: PLC0415
+
+        box = make_box().start()
+        session, object_map = mz.start(box, args.program, args.arguments, exe)
+        return box, Target(box.client, session.id, box.agent.MemoryAddress, 0, object_map=object_map, symbols=table)
     if args.le:
         from .leload import run_to_entry  # noqa: PLC0415
 
@@ -282,6 +297,9 @@ def main(argv: list[str] | None = None) -> int:
                      help="the program is an LE executable (DOS/4GW style): run to its LE entry point and "
                           "speak the static addresses of its objects, as Ghidra shows them. FILE defaults "
                           "to the program itself")
+    gdb.add_argument("--mz", action="store_true",
+                     help="the program is a real-mode MZ executable: speak static addresses as Ghidra's MZ "
+                          "loader shows them (image at 1000:0000)")
     gdb.add_argument("--symbols", metavar="FILE",
                      help="symbol file ('<hex address> <name> [size]' lines, e.g. from "
                           "ghidra_scripts/ExportSymbols.java, or an Open Watcom .map with --le): "
@@ -312,6 +330,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("arguments", nargs="*", help="arguments for the DOS program")
         p.add_argument("--le", action="store_true", help="LE executable: start at its LE entry point and "
                        "use static addresses")
+        p.add_argument("--mz", action="store_true", help="real-mode MZ executable: use static addresses as "
+                       "Ghidra's MZ loader shows them (image at 1000:0000)")
         p.add_argument("--symbols", metavar="FILE", help="symbol file: names in addresses and output")
         p.add_argument("--pm-cs-base", type=lambda v: int(v, 0), default=0,
                        help="linear base of the protected-mode code segment (default 0)")

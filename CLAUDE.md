@@ -42,4 +42,7 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
 - `dbxxtender/state.py`: `dbxx-state 1` dumps (spec in `docs/state-format.md`; keep it, the parser and
   `include/dbxx_state.h` in step), spec files, `compare`; `python3 tests/state/test_state.py` needs no emulator.
   `tests/programs/rebuild.c` is the "rebuild" the LE test compares against.
+- `dbxxtender/mz.py`: real-mode MZ programs as a one-object map (static image at 0x10000 = Ghidra's MZ
+  loader; Watcom 16-bit maps are `SSSS:OOOO`); `--mz` in the CLI, `mz: true` in MCP. `python3 tests/formats/test_formats.py
+  <tree>` covers MZ and DOS/32A. Open Watcom's `lib286/` is needed for the 16-bit program.
 - `ROADMAP.md` is the plan; update its tables when an item lands.
