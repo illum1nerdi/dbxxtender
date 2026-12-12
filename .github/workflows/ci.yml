@@ -71,6 +71,9 @@ jobs:
       - name: Key spec test (offline)
         run: python3 tests/input/test_input.py
 
+      - name: Call log test (offline)
+        run: python3 tests/calls/test_calls.py
+
       - name: LE entry selector probe test (offline)
         run: python3 tests/le/test_selector.py
 
@@ -106,7 +109,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       INPUT_REPO: https://github.com/${{ github.repository_owner }}/dosbox-x.git
-      INPUT_REF: claude/agent-save-state
+      INPUT_REF: claude/agent-interrupt-breakpoints
     steps:
       - uses: actions/checkout@v4
 
@@ -129,7 +132,7 @@ jobs:
           path: .dosbox-x-input
           key: dosbox-x-input-${{ runner.os }}-${{ steps.ref.outputs.sha }}-${{ hashFiles('scripts/build_dosbox.sh') }}
 
-      - name: Build DOSBox-X with input and save/load state methods
+      - name: Build DOSBox-X with the agent methods proposed upstream
         if: steps.cache.outputs.cache-hit != 'true'
         run: scripts/build_dosbox.sh .dosbox-x-input "$INPUT_REF" "$INPUT_REPO"
 
@@ -138,6 +141,20 @@ jobs:
 
       - name: Record and replay test
         run: python3 tests/replay/test_replay.py .dosbox-x-input
+
+      - name: Cache Open Watcom (builds the LE test program)
+        id: watcom
+        uses: actions/cache@v4
+        with:
+          path: .watcom
+          key: watcom-${{ runner.os }}-${{ hashFiles('scripts/get_watcom.py') }}
+
+      - name: Fetch Open Watcom
+        if: steps.watcom.outputs.cache-hit != 'true'
+        run: python3 scripts/get_watcom.py .watcom
+
+      - name: DOS and DPMI call log test (real mode and DOS/4GW)
+        run: python3 tests/calls/test_calls.py .dosbox-x-input
 
   windows:
     runs-on: windows-2022
@@ -209,6 +226,9 @@ jobs:
 
       - name: Key spec test (offline)
         run: python tests/input/test_input.py
+
+      - name: Call log test (offline)
+        run: python tests/calls/test_calls.py
 
       - name: LE entry selector probe test (offline)
         run: python tests/le/test_selector.py

@@ -131,6 +131,20 @@ class DosDebugServer:
                          "top": {"type": "integer", "description": "how many addresses and calls to "
                                  "return (default 20)"}}, ["instructions"]),
                 self.trace),
+            "dos_calls": (
+                "Run until `max` calls, a timeout or exit, logging software interrupt calls: DOS (INT 21h) "
+                "and DPMI (INT 31h) by default, with the caller's address, registers, function name and "
+                "AX/carry on return. Calls an extender passes on to real-mode DOS appear again with mode "
+                "'real'. Needs a DOSBox-X build with agent interrupt breakpoints.",
+                _schema({"interrupts": {"type": "array", "items": {"type": "string"},
+                                        "description": "hex specs: '21', '21/3d' (AH), '31/0501' (AX)"},
+                         "max": {"type": "integer", "description": "most calls to log (default 200)"},
+                         "timeout_ms": {"type": "integer", "description": "default 30000"},
+                         "mode": {"type": "string", "enum": ["real", "protected"]},
+                         "returns": {"type": "boolean", "description": "record AX and carry on return "
+                                     "(default true)"},
+                         "path": {"type": "string", "description": "write the full log as JSON here"}}, []),
+                self.calls),
             "dos_sample": (
                 "Record watched values at chosen moments: every `every` instructions, each time execution "
                 "reaches `at`, or every `interval_ms` of wall time; `count` samples after the first. "
@@ -318,6 +332,27 @@ class DosDebugServer:
                                     a.get("ignore", []))
         return {"same": not differences, "differences": [d.to_json() for d in differences[:500]],
                 "difference_count": len(differences)}
+
+    def calls(self, a: dict[str, Any]) -> Any:
+        from . import calls as callsmod  # noqa: PLC0415
+
+        t = self._t()
+        specs = callsmod.parse_specs(list(a.get("interrupts") or ["21", "31"]))
+        log = callsmod.record(t, specs, max_calls=int(a.get("max", 200)),
+                              timeout_ms=int(a.get("timeout_ms", 30000)), returns=bool(a.get("returns", True)),
+                              modes={a["mode"]} if a.get("mode") else None)
+        if a.get("path"):
+            callsmod.save(log, a["path"])
+        result: dict[str, Any] = {"count": len(log.calls), "truncated": log.truncated, "stop": log.stop,
+                                  "summary": callsmod.summary(log)}
+        # Full records for short logs; one line per call (first 200) for long ones.
+        if len(log.calls) <= 50:
+            result["calls"] = log.to_json()["calls"]
+        else:
+            result["calls"] = [call.describe() for call in log.calls[:200]]
+        if a.get("path"):
+            result["path"] = a["path"]
+        return result
 
     def trace(self, a: dict[str, Any]) -> Any:
         from . import trace as tracemod  # noqa: PLC0415

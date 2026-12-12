@@ -28,6 +28,7 @@ requests to `joncampbell123/dosbox-x` branch `main-ai` so dbxxtender keeps runni
 | Real-mode MZ programs (`--mz`, static addresses as Ghidra's MZ loader shows them, 16-bit Watcom maps) and a second extender (DOS/32A) in CI | PR #12 |
 | Keyboard input: key specs (`--keys`, `dos_keys`, `Target.send_keys`) on the agent's `input.keyboard` (proposed upstream; CI builds that branch) | PR #13 |
 | Mouse input: mouse specs (`--mouse`, `dos_mouse`, `Target.send_mouse`) on the agent's `input.mouse` (proposed upstream) | PR #14 |
+| DOS and DPMI call log (`calls`, `dos_calls`): caller, registers, function names and results, real and protected mode, on agent interrupt breakpoints (proposed upstream) | PR #16 |
 | Record and replay: `record`/`replay` (state + input + fixed cycles + instruction count, checked by registers and RAM), `dos_save_state`/`dos_load_state`, on the agent's `state.save`/`state.load` (proposed upstream) | PR #15 |
 
 ## Phase 1: observe the original program
@@ -45,8 +46,9 @@ Snapshots, diffs and the MCP server are done (see above).
 
 3. **Trace and coverage export**: done. `trace` and `dos_trace` record executed addresses, counts
    and call edges over a window (stitched from agent traces), filtered by address range, as JSON;
-   `ghidra_scripts/MarkCoverage.java` marks covered functions. Follow-on, not started: an INT 21h
-   and DPMI call log.
+   `ghidra_scripts/MarkCoverage.java` marks covered functions. Follow-on, done: `calls` and `dos_calls`
+   log INT 21h and DPMI (INT 31h) calls with their registers and results, in real and protected mode.
+
 4. **Sampling and wait-on-condition**: done. `sample` records watched values (symbols, typed
    addresses or layout fields) every N instructions, at an address (per frame) or on a timer, to
    TSV; `until` runs until an expression such as `player.health < 50` holds, using value-change
@@ -89,6 +91,7 @@ Snapshots, diffs and the MCP server are done (see above).
 | Scripted mouse input (`input.mouse`) | The same for mouse-driven programs | branch ready, PR to open (stacked on keyboard) |
 | Save state and load state as agent methods (`state.save`, `state.load`), RTC kept in save states | `debugger.execute_command` allows only HELP, CPU and PIC, so `SAVESTATE` is unreachable; record/replay | branch ready, PR to open (stacked on mouse) |
 | Stepping into a BIOS callback | `execution.step` into INT 1Ah (a callback) times out and the agent stops answering | not started |
+| Interrupt breakpoints (`breakpoints.create` kind `interrupt`, optional AH/AL) | DOS and DPMI call logs: stop before `INT n` with the caller's registers, in any CPU mode | branch ready, PR to open (stacked on save state) |
 | Execution breakpoints by linear address | Today they need CS:offset, so the adapter assumes the CS base in protected mode | not started |
 | Read and access watchpoints | gdb `rwatch`/`awatch`; memory-change breakpoints only see value changes | not started |
 | Force or warn about the normal core when stepping | With the dynamic core one step runs a whole block in protected mode | not started |
