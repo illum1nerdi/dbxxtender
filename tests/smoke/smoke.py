@@ -39,7 +39,9 @@ try:
     box.start()
     agent, MemoryAddress = box.client, box.agent.MemoryAddress
     check("agent answers", bool(agent.capabilities()))
-    session = agent.start("HELLO.COM", mount_path=runtime)
+    # No mount_path: the client mounts the launcher's resolved workdir. On Windows a temp path can
+    # hold an 8.3 short name, which the agent would not match against the configured workdir.
+    session = agent.start("HELLO.COM")
     check("stopped at entry", session.state == "stopped", f"{session.state}/{session.stop_reason}")
     regs = agent.get_registers(session.id)
     check("entry IP is 0100", h(regs.instruction_pointer) == 0x100, regs.instruction_pointer)
