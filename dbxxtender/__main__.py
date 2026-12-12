@@ -286,6 +286,53 @@ def cmd_trace(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_record(args: argparse.Namespace) -> int:
+    from . import keys, mouse, replay  # noqa: PLC0415
+
+    if args.cycles == "max":
+        args.cycles = "fixed 20000"
+    if not replay.is_fixed(args.cycles):
+        raise SystemExit(f"dbxxtender: recording needs fixed cycles (--cycles 'fixed N'), not {args.cycles!r}")
+    key_events = keys.parse(args.keys) if args.keys else []
+    mouse_events = mouse.parse(args.mouse) if args.mouse else []
+    args.keys = args.mouse = None  # queued after the state is saved, not at the start point
+    box, target = _start_target(args)
+    with box:
+        if not _run_to_start(args, target):
+            return 1
+        manifest = replay.record(target, Path(args.dir), Path(args.out), args.program, args.arguments,
+                                 args.cycles, args.memsize, args.instructions, key_events, mouse_events,
+                                 timeout_ms=args.timeout * 1000)
+    result = manifest["result"]
+    print(f"dbxxtender: recorded {args.instructions} instructions with {args.cycles} cycles "
+          f"(stop: {result['stop'].get('reason')}, eip {result['registers'].get('eip', 0):#x}, "
+          f"RAM {result['ram_sha256'][:16]}); wrote {args.out}", flush=True)
+    return 0
+
+
+def cmd_replay(args: argparse.Namespace) -> int:
+    from . import replay  # noqa: PLC0415
+
+    manifest = replay.load(Path(args.recording))
+    settings = manifest["settings"]
+    box = HeadlessDosbox(Path(args.dosbox_tree), Path(args.dir), cycles=settings["cycles"],
+                         memsize_mb=settings["memsize_mb"])
+    from .target import Target  # noqa: PLC0415
+
+    with box.start():
+        session = box.client.start(manifest["program"], manifest["arguments"])
+        target = Target(box.client, session.id, box.agent.MemoryAddress)
+        outcome = replay.replay(target, Path(args.dir), Path(args.recording), timeout_ms=args.timeout * 1000,
+                                snapshot_out=Path(args.snapshot_out) if args.snapshot_out else None)
+    if args.json:
+        print(json.dumps(outcome, indent=1))
+    else:
+        for line in outcome["differences"]:
+            print(line)
+        print("same" if outcome["same"] else f"{len(outcome['differences'])} difference(s)")
+    return 0 if outcome["same"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dbxxtender")
     parser.add_argument("-v", "--verbose", action="store_true", help="log every GDB packet")
@@ -367,6 +414,23 @@ def main(argv: list[str] | None = None) -> int:
     tr.add_argument("--events", action="store_true", help="also write every kept address in order")
     tr.add_argument("--out", required=True, help="JSON file to write")
     tr.set_defaults(func=cmd_trace)
+
+    rec = sub.add_parser("record", help="save the machine at the start point, run N instructions with "
+                         "scripted input, and write a recording that `replay` repeats exactly")
+    program_options(rec)
+    rec.add_argument("--instructions", type=int, required=True, help="how many instructions to run")
+    rec.add_argument("--out", required=True, help="recording folder to write")
+    rec.set_defaults(func=cmd_record)
+
+    rep = sub.add_parser("replay", help="replay a recording and check the machine ends the same "
+                         "(exit 1 if not)")
+    rep.add_argument("recording", help="folder written by `record`")
+    rep.add_argument("--dosbox-tree", required=True, help="DOSBox-X source tree with src/dosbox-x built")
+    rep.add_argument("--dir", required=True, help="folder mounted as C: that holds the program")
+    rep.add_argument("--timeout", type=int, default=120, help="seconds to wait for the run (default 120)")
+    rep.add_argument("--snapshot-out", metavar="FILE", help="also write the replay's final RAM as .dbxsnap")
+    rep.add_argument("--json", action="store_true", help="print JSON")
+    rep.set_defaults(func=cmd_replay)
 
     sa = sub.add_parser("sample", help="sample watched values every N instructions, at an address, "
                         "or on a timer, to TSV")

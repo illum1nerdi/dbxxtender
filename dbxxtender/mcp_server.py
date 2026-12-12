@@ -181,6 +181,16 @@ class DosDebugServer:
                                     "description": "{action: move|press|release|click, dx, dy, button, "
                                     "delay_ms, hold_ms}"}}),
                 self.send_mouse),
+            "dos_save_state": (
+                "Save the whole machine to NAME.sav in the program's folder (the C: drive), to come back "
+                "to with dos_load_state. Needs a DOSBox-X build with the agent's state.save.",
+                _schema({"name": {"type": "string", "description": "file name ending in .sav"}}, ["name"]),
+                lambda a: {"path": self._t().save_state(a["name"])}),
+            "dos_load_state": (
+                "Replace the machine with NAME.sav from the program's folder (saved by dos_save_state or "
+                "DOSBox-X). Breakpoints stay; registers and memory are the saved ones.",
+                _schema({"name": {"type": "string", "description": "file name ending in .sav"}}, ["name"]),
+                lambda a: {"path": self._t().load_state(a["name"])}),
             "dos_symbol": (
                 "Look up a symbol name (returns its address) or an address (returns the symbol and offset).",
                 _schema({"query": ADDRESS}, ["query"]), self.symbol),

@@ -99,13 +99,14 @@ jobs:
       - name: Ghidra test (headless import agrees with the adapter)
         run: python3 tests/ghidra/test_ghidra.py .dosbox-x .ghidra/ghidra_12.1.3_PUBLIC
 
-  # Keyboard and mouse input need the agent's input.keyboard and input.mouse methods, which is not in a DOSBox-X release yet:
+  # Keyboard and mouse input and record/replay need agent methods (input.keyboard, input.mouse,
+  # state.save, state.load) that are not in a DOSBox-X release yet:
   # build the branch that adds it (proposed upstream to main-ai) until a release has it.
   input:
     runs-on: ubuntu-24.04
     env:
       INPUT_REPO: https://github.com/${{ github.repository_owner }}/dosbox-x.git
-      INPUT_REF: claude/agent-mouse-input
+      INPUT_REF: claude/agent-save-state
     steps:
       - uses: actions/checkout@v4
 
@@ -117,7 +118,7 @@ jobs:
             libsdl2-dev libsdl2-net-dev libpng-dev zlib1g-dev libpcap-dev \
             libfreetype-dev libasound2-dev libxkbfile-dev libxrandr-dev libslirp-dev
 
-      - name: Resolve the DOSBox-X input branch
+      - name: Resolve the DOSBox-X branch with the new agent methods
         id: ref
         run: echo "sha=$(git ls-remote "$INPUT_REPO" "refs/heads/$INPUT_REF" | cut -f1)" >> "$GITHUB_OUTPUT"
 
@@ -128,12 +129,15 @@ jobs:
           path: .dosbox-x-input
           key: dosbox-x-input-${{ runner.os }}-${{ steps.ref.outputs.sha }}-${{ hashFiles('scripts/build_dosbox.sh') }}
 
-      - name: Build DOSBox-X with keyboard and mouse input
+      - name: Build DOSBox-X with input and save/load state methods
         if: steps.cache.outputs.cache-hit != 'true'
         run: scripts/build_dosbox.sh .dosbox-x-input "$INPUT_REF" "$INPUT_REPO"
 
       - name: Keyboard and mouse input test (API, CLI, MCP)
         run: python3 tests/input/test_input.py .dosbox-x-input
+
+      - name: Record and replay test
+        run: python3 tests/replay/test_replay.py .dosbox-x-input
 
   windows:
     runs-on: windows-2022

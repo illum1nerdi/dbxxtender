@@ -124,6 +124,16 @@ class Target:
         result = self.client.call("input.mouse", {"session_id": self.session_id, "events": list(events)})
         return int(result["scheduled_ms"])
 
+    # ---- machine state ---------------------------------------------------------------------
+
+    def save_state(self, name: str) -> str:
+        """Save the whole machine to NAME.sav in DOSBox-X's C: folder (agent state.save); returns the path."""
+        return self.client.call("state.save", {"session_id": self.session_id, "name": name})["path"]
+
+    def load_state(self, name: str) -> str:
+        """Replace the machine with NAME.sav from DOSBox-X's C: folder (agent state.load)."""
+        return self.client.call("state.load", {"session_id": self.session_id, "name": name})["path"]
+
     # ---- breakpoints ---------------------------------------------------------------------
 
     def add_breakpoint(self, address: Any, once: bool = False) -> str:

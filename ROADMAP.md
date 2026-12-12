@@ -28,6 +28,7 @@ requests to `joncampbell123/dosbox-x` branch `main-ai` so dbxxtender keeps runni
 | Real-mode MZ programs (`--mz`, static addresses as Ghidra's MZ loader shows them, 16-bit Watcom maps) and a second extender (DOS/32A) in CI | PR #12 |
 | Keyboard input: key specs (`--keys`, `dos_keys`, `Target.send_keys`) on the agent's `input.keyboard` (proposed upstream; CI builds that branch) | PR #13 |
 | Mouse input: mouse specs (`--mouse`, `dos_mouse`, `Target.send_mouse`) on the agent's `input.mouse` (proposed upstream) | PR #14 |
+| Record and replay: `record`/`replay` (state + input + fixed cycles + instruction count, checked by registers and RAM), `dos_save_state`/`dos_load_state`, on the agent's `state.save`/`state.load` (proposed upstream) | PR #15 |
 
 ## Phase 1: observe the original program
 
@@ -63,8 +64,13 @@ Snapshots, diffs and the MCP server are done (see above).
    every run; `input.mouse` does the same for mouse motion (in mickeys) and buttons, through the
    INT 33h driver, the PS/2 mouse and a serial mouse, bypassing the host cursor. Both are proposed
    upstream; until a release has them, the `input` CI job builds the branch.
-7. **Record and replay**: fixed cycles and clock, recorded input, replay to the same instruction
-   count. Needed before original-versus-rebuild diffs are free of timing noise.
+7. **Record and replay** *(upstream)*: done. `record` saves the whole machine at the start point
+   (agent `state.save`), queues scripted input in emulated time and runs a number of instructions
+   with fixed cycles; `replay` loads the state in a fresh DOSBox-X, repeats the input and checks the
+   registers and RAM end identical. What made runs differ, and how it is handled: how long DOSBox-X
+   sits at the DOS prompt before the program starts (host-dependent, so runs start from a saved
+   state instead), host-speed cycles (`cycles=max`; recording requires fixed cycles), and the
+   real-time clock, which save states did not keep (fixed upstream: the RTC is now saved).
 
 ## Phase 4: breadth
 
@@ -81,7 +87,8 @@ Snapshots, diffs and the MCP server are done (see above).
 | Register writes in the agent | gdb `set $reg`, `jump`, and skipping code while testing | not started |
 | Scripted keyboard input (`input.keyboard`) | Reach program states without a person (phase 3) | branch ready, PR to open |
 | Scripted mouse input (`input.mouse`) | The same for mouse-driven programs | branch ready, PR to open (stacked on keyboard) |
-| Save state and load state as agent methods | `debugger.execute_command` allows only HELP, CPU and PIC, so `SAVESTATE` is unreachable | not started |
+| Save state and load state as agent methods (`state.save`, `state.load`), RTC kept in save states | `debugger.execute_command` allows only HELP, CPU and PIC, so `SAVESTATE` is unreachable; record/replay | branch ready, PR to open (stacked on mouse) |
+| Stepping into a BIOS callback | `execution.step` into INT 1Ah (a callback) times out and the agent stops answering | not started |
 | Execution breakpoints by linear address | Today they need CS:offset, so the adapter assumes the CS base in protected mode | not started |
 | Read and access watchpoints | gdb `rwatch`/`awatch`; memory-change breakpoints only see value changes | not started |
 | Force or warn about the normal core when stepping | With the dynamic core one step runs a whole block in protected mode | not started |
