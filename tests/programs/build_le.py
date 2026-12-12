@@ -27,15 +27,21 @@ def watcom_root() -> Path:
     return root.resolve()
 
 
-def build(out_dir: Path) -> dict[str, int]:
+def compile_dos4g(source: Path, out_dir: Path, name: str) -> Path:
+    """Compile one C file into <name>.EXE (DOS/4GW LE) and <name>.MAP; include/ is on the path."""
     root = watcom_root()
     host_bin = root / ("binnt64" if os.name == "nt" else "binl64")
-    env = dict(os.environ, WATCOM=str(root), INCLUDE=str(root / "h"),
+    env = dict(os.environ, WATCOM=str(root), INCLUDE=str(root / "h") + os.pathsep + str(REPO / "include"),
                PATH=str(host_bin) + os.pathsep + str(root / "binw") + os.pathsep + os.environ.get("PATH", ""))
     out_dir.mkdir(parents=True, exist_ok=True)
     exe = "wcl386.exe" if os.name == "nt" else "wcl386"
-    subprocess.run([str(host_bin / exe), "-q", "-bt=dos", "-l=dos4g", "-fm=LE32.MAP", "-fe=LE32.EXE",
-                    str(HERE / "le32.c")], cwd=str(out_dir), env=env, check=True)
+    subprocess.run([str(host_bin / exe), "-q", "-bt=dos", "-l=dos4g", f"-fm={name}.MAP", f"-fe={name}.EXE",
+                    str(source)], cwd=str(out_dir), env=env, check=True)
+    return out_dir / f"{name}.EXE"
+
+
+def build(out_dir: Path) -> dict[str, int]:
+    compile_dos4g(HERE / "le32.c", out_dir, "LE32")
     image = le.parse(out_dir / "LE32.EXE")
     symbols = {"entry": image.entry_static}
     for line in (out_dir / "LE32.MAP").read_text(errors="replace").splitlines():

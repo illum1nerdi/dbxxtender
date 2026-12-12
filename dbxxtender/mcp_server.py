@@ -144,6 +144,22 @@ class DosDebugServer:
                 "returns the values and registers. Gives up after timeout_ms (default 60000).",
                 _schema({**WATCHES, "condition": CONDITION, "timeout_ms": {"type": "integer"}}, ["condition"]),
                 self.run_until),
+            "dos_dump_state": (
+                "Write the values a spec file names, where the program stands now, as a state dump "
+                "(text format 'dbxx-state 1', also written by rebuilds through include/dbxx_state.h).",
+                _schema({"spec": {"type": "string", "description": "spec file: 'value NAME ADDRESS TYPE "
+                                  "[COUNT]' and 'struct NAME BASE LAYOUT [COUNT STRIDE]' lines"},
+                         "path": {"type": "string"},
+                         "meta": {"type": "object", "description": "extra @metadata, e.g. {\"moment\": \"frame 5\"}"}},
+                        ["spec", "path"]),
+                self.dump_state),
+            "dos_compare_state": (
+                "Compare two state dumps; returns the values that differ (needs no running program).",
+                _schema({"a": {"type": "string"}, "b": {"type": "string"},
+                         "tolerances": {"type": "object", "description": "name pattern -> allowed difference"},
+                         "ignore": {"type": "array", "items": {"type": "string"},
+                                    "description": "name patterns to skip"}}, ["a", "b"]),
+                self.compare_state),
             "dos_symbol": (
                 "Look up a symbol name (returns its address) or an address (returns the symbol and offset).",
                 _schema({"query": ADDRESS}, ["query"]), self.symbol),
@@ -222,6 +238,25 @@ class DosDebugServer:
         t = self._t()
         return samplemod.run_until(t, samplemod.Condition(a["condition"]), self._watches(a),
                                    timeout_ms=int(a.get("timeout_ms", 60000)))
+
+    def dump_state(self, a: dict[str, Any]) -> Any:
+        from . import state  # noqa: PLC0415
+
+        t = self._t()
+        regs = t.registers()
+        result = state.capture(t.read, state.load_spec(a["spec"], t.resolve),
+                               {"pc": f"0x{regs['pc']:x}", **{str(k): str(v) for k, v in a.get("meta", {}).items()}})
+        result.save(a["path"])
+        return {"path": a["path"], "values": result.values}
+
+    def compare_state(self, a: dict[str, Any]) -> Any:
+        from . import state  # noqa: PLC0415
+
+        first, second = state.load(a["a"]), state.load(a["b"])
+        differences = state.compare(first, second, {k: float(v) for k, v in a.get("tolerances", {}).items()},
+                                    a.get("ignore", []))
+        return {"same": not differences, "differences": [d.to_json() for d in differences[:500]],
+                "difference_count": len(differences)}
 
     def trace(self, a: dict[str, Any]) -> Any:
         from . import trace as tracemod  # noqa: PLC0415

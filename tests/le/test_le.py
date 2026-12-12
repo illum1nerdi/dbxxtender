@@ -1,6 +1,8 @@
 """LE (DOS/4GW-style) program test: object table parsing, object location, gdb speaking the
 program's static addresses, symbols (from the linker map) in gdb and the MCP tools, and traces
-(coverage and call edges), sampling and run-until from the command line and the MCP server.
+(coverage and call edges), sampling and run-until, and state dumps compared against a "rebuild"
+(tests/programs/rebuild.c, writing through include/dbxx_state.h) from the command line and the MCP
+server.
 
 Usage: python3 tests/le/test_le.py <dosbox-x tree>
 Needs Open Watcom ($WATCOM or .watcom, see scripts/get_watcom.py) to build the test program, and
@@ -20,7 +22,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests" / "programs"))
-from build_le import build  # noqa: E402
+from build_le import HERE, build, compile_dos4g  # noqa: E402
 from dbxxtender import le  # noqa: E402
 
 TREE = Path(sys.argv[1]).resolve()
@@ -217,6 +219,57 @@ def sample_checks(runtime: Path, work: Path) -> None:
           str(data.get("registers", {}).get("pc_symbol")))
 
 
+def run_rebuild(runtime: Path, ticks: int, name: str) -> Path | None:
+    from dbxxtender.launcher import HeadlessDosbox  # noqa: PLC0415
+
+    with HeadlessDosbox(TREE, runtime) as box:
+        session = box.client.start("REBUILD.EXE", [str(ticks), name])
+        op = box.client.continue_(session.id)
+        result = box.client.wait(session.id, op.id, timeout_ms=60000)
+        exited = not result.running and result.session.state == "exited"
+    path = next((p for p in runtime.iterdir() if p.name.upper() == name.upper()), None)
+    return path if exited else None
+
+
+def state_checks(runtime: Path, work: Path) -> None:
+    from dbxxtender import state  # noqa: PLC0415
+
+    compile_dos4g(HERE / "rebuild.c", runtime, "REBUILD")
+    (work / "globals.layout").write_text("lo 0 u16\nhi 2 u16\n")
+    spec = work / "le32.spec"
+    spec.write_text("value counter _counter u32\nvalue marker _marker u16 2\nstruct globals _marker globals.layout\n")
+    env = dict(os.environ, PYTHONPATH=str(REPO))
+    original = work / "original.state"
+    result = subprocess.run(
+        [sys.executable, "-m", "dbxxtender", "dump", "--dosbox-tree", str(TREE), "--dir", str(runtime),
+         "--program", "LE32.EXE", "--le", "--symbols", str(runtime / "LE32.MAP"), "--spec", str(spec),
+         "--at", "tick_", "--hit", "7", "--out", str(original)],
+        cwd=str(REPO), capture_output=True, text=True, timeout=600, env=env)
+    print(result.stdout + result.stderr, flush=True)
+    dumped = state.load(original) if original.exists() else state.State()
+    check("dump at the 7th arrival at tick_ sees counter 6", dumped.values.get("counter") == [6]
+          and dumped.values.get("globals.hi") == [0xC0DE], str(dumped.values))
+
+    rebuilt = run_rebuild(runtime, 6, "STATE6.TXT")
+    check("the rebuild runs in DOSBox-X and writes its state", rebuilt is not None)
+    if rebuilt is None:
+        return
+    mine = state.load(rebuilt)
+    check("dbxx_state.h writes floats, bytes and 64-bit ints the parser reads back",
+          mine.values.get("rebuild.half") == [1.5] and mine.values.get("rebuild.whole") == [3.0]
+          and isinstance(mine.values["rebuild.whole"][0], float) and mine.values.get("rebuild.name") == ["4c4500"]
+          and mine.values.get("rebuild.negative") == [-12345678901], str(mine.values))
+    same = subprocess.run([sys.executable, "-m", "dbxxtender", "compare", str(original), str(rebuilt),
+                           "--ignore", "rebuild.*"], cwd=str(REPO), capture_output=True, text=True, env=env)
+    check("original and rebuild agree at the same moment", same.returncode == 0, same.stdout)
+    behind = run_rebuild(runtime, 5, "STATE5.TXT")
+    differ = subprocess.run([sys.executable, "-m", "dbxxtender", "compare", str(original), str(behind),
+                             "--ignore", "rebuild.*", "--json"], cwd=str(REPO), capture_output=True, text=True, env=env)
+    names = [d["name"] for d in json.loads(differ.stdout)["differences"]] if differ.stdout.strip() else []
+    check("a rebuild one tick behind differs in exactly the counter", differ.returncode == 1 and names == ["counter"],
+          str(names))
+
+
 def mcp_checks(runtime: Path, work: Path, symbols: dict[str, int]) -> None:
     sys.path.insert(0, str(REPO / "tests" / "mcp"))
     saved = sys.argv
@@ -275,6 +328,15 @@ def mcp_checks(runtime: Path, work: Path, symbols: dict[str, int]) -> None:
         ok, until = client.call("dos_run_until", watch=["_counter"], condition=f"_counter == {target}")
         check("MCP: dos_run_until stops on the condition", ok and until.get("condition_met")
               and until["values"]["_counter"] == target, str(until)[:300])
+        spec = work / "le32.spec"
+        if spec.exists():
+            ok, dumped = client.call("dos_dump_state", spec=str(spec), path=str(work / "mcp.state"),
+                                     meta={"moment": "after run_until"})
+            check("MCP: dos_dump_state writes the spec's values", ok and dumped["values"]["counter"] == [target],
+                  str(dumped)[:300])
+            ok, compared = client.call("dos_compare_state", a=str(work / "mcp.state"), b=str(work / "original.state"))
+            check("MCP: dos_compare_state names the counter", ok and not compared["same"]
+                  and [d["name"] for d in compared["differences"]] == ["counter"], str(compared)[:300])
         client.call("dos_stop")
     finally:
         client.close()
@@ -289,6 +351,7 @@ def main() -> int:
     gdb_checks(runtime, work, symbols)
     trace_checks(runtime, work, symbols)
     sample_checks(runtime, work)
+    state_checks(runtime, work)
     mcp_checks(runtime, work, symbols)
     print("RESULT:", "OK" if not failures else "FAILED " + ", ".join(failures))
     return 0 if not failures else 1
