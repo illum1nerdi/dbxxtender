@@ -74,6 +74,12 @@ jobs:
       - name: Call log test (offline)
         run: python3 tests/calls/test_calls.py
 
+      - name: Screen renderer test (offline)
+        run: python3 tests/video/test_video.py
+
+      - name: Launcher retry test (offline)
+        run: python3 tests/launcher/test_retry.py
+
       - name: LE entry selector probe test (offline)
         run: python3 tests/le/test_selector.py
 
@@ -109,7 +115,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       INPUT_REPO: https://github.com/${{ github.repository_owner }}/dosbox-x.git
-      INPUT_REF: claude/agent-interrupt-breakpoints
+      INPUT_REF: claude/agent-video-capture
     steps:
       - uses: actions/checkout@v4
 
@@ -158,6 +164,9 @@ jobs:
 
       - name: Single-instance LE entry test (DOS/4GW, DOS/32A, PMODE/W)
         run: python3 tests/le/test_single_run.py .dosbox-x-input
+
+      - name: Screen capture test (mode 13h, unchained, mode 12h, text)
+        run: python3 tests/video/test_video.py .dosbox-x-input
 
   windows:
     runs-on: windows-2022
@@ -232,6 +241,12 @@ jobs:
 
       - name: Call log test (offline)
         run: python tests/calls/test_calls.py
+
+      - name: Screen renderer test (offline)
+        run: python tests/video/test_video.py
+
+      - name: Launcher retry test (offline)
+        run: python tests/launcher/test_retry.py
 
       - name: LE entry selector probe test (offline)
         run: python tests/le/test_selector.py

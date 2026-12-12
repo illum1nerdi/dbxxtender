@@ -127,8 +127,23 @@ PROGRAM = [
 ]
 
 
-def run(chunk: int, total: int, ranges=None, symbols=None, breakpoint=None) -> tuple[trace.Trace, FakeAgent]:
-    agent = FakeAgent(PROGRAM, limit=8)
+# A hardware interrupt arrives between a call and the first instruction of the function it calls,
+# so its handler's instructions come in between: the edge must still go to the function.
+UNKNOWN = 0x0099
+INTERRUPTED = [
+    (FLAT, 0x1000, "push 4"),
+    (FLAT, 0x1002, "call 00101100"),
+    (UNKNOWN, 0x0010, "push ax"),
+    (UNKNOWN, 0x0011, "iret"),
+    (FLAT, 0x1100, "inc dword [counter]"),
+    (FLAT, 0x1106, "ret"),
+    (FLAT, 0x1007, "jmp 00101000"),
+]
+
+
+def run(chunk: int, total: int, ranges=None, symbols=None, breakpoint=None,
+        program=None) -> tuple[trace.Trace, FakeAgent]:
+    agent = FakeAgent(program or PROGRAM, limit=8)
     agent.breakpoint = breakpoint
     target = Target(agent, "s", FakeAddress, pm_cs_base=0x100000, symbols=symbols)
     return trace.record(target, total, ranges, chunk=chunk, keep_events=True), agent
@@ -148,6 +163,11 @@ def main() -> int:
           result.counts.get(0x9020) == loops, str(sorted(result.counts)))
     check("nothing unresolved", not result.unresolved, str(result.unresolved))
     check("call edge recorded once per call", result.calls[(0x101002, 0x101100)] == loops, str(dict(result.calls)))
+    interrupted, _ = run(chunk=8, total=len(INTERRUPTED) * loops, program=INTERRUPTED)
+    check("the interrupt handler runs between the call and its target",
+          interrupted.counts.get(UNKNOWN * 16 + 0x10) == loops, str(dict(interrupted.counts)))
+    check("a call edge survives an interrupt between the call and its target",
+          interrupted.calls == {(0x101002, 0x101100): loops}, str(dict(interrupted.calls)))
 
     result, _ = run(chunk=8, total=70, ranges=[(0x101100, 0x101200)])
     check("ranges keep only addresses inside them", set(result.counts) == {0x101100, 0x101106},

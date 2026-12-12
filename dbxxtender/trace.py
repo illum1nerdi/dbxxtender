@@ -13,7 +13,10 @@ memory (and, failing those, searching the first megabyte for those bytes); an ev
 can't be found is counted under `unresolved` as SEL:OFFSET.
 
 Addresses in the output are static (the object map is applied, as everywhere else) and can be
-limited to address ranges. A `call` followed by the next instruction gives a call edge.
+limited to address ranges. A `call` and the instruction it reaches give a call edge. For a direct call
+(`call 00101100`) that is the next instruction at the target, so a hardware interrupt that arrives
+between the call and its target (its handler's instructions come in between) does not break the
+edge; for an indirect call it is simply the next instruction.
 """
 from __future__ import annotations
 
@@ -29,6 +32,26 @@ VERSION = 1
 
 def as_int(value: str | int) -> int:
     return value if isinstance(value, int) else int(value, 16)
+
+
+# How many instructions an interrupt handler may run between a direct call and its target before
+# the call is given up on (its target then never showed up, e.g. the disassembly's number is not
+# an address this trace can match).
+CALL_WINDOW = 4096
+
+
+def call_target(instruction: str) -> int | None:
+    """The target of a direct call ('call 00101100', 'call 0x1100'), or None for other instructions
+    and indirect calls."""
+    parts = instruction.split()
+    if len(parts) != 2 or parts[0] != "call":
+        return None
+    text = parts[1].lower()
+    text = text[2:] if text.startswith("0x") else text
+    try:
+        return int(text, 16)
+    except ValueError:
+        return None
 
 
 def parse_ranges(texts: Iterable[str], resolve: Any = None) -> list[tuple[int, int]]:
@@ -166,7 +189,9 @@ def record(target: Any, instructions: int, ranges: list[tuple[int, int]] | None 
     chunk = min(chunk or limit, limit)
     trace = Trace(ranges=list(ranges or []), events=[] if keep_events else None)
     bases = _Bases(target)
-    pending_call: int | None = None
+    pending_call: int | None = None      # call site waiting for the instruction it reaches
+    pending_target: int | None = None    # a direct call's target (offset or linear), if known
+    pending_age = 0
     while trace.instructions < instructions:
         # The agent records the instruction the CPU stops at without executing it, so ask for
         # one more than wanted and drop that last event (the next chunk records it again).
@@ -197,12 +222,22 @@ def record(target: Any, instructions: int, ranges: list[tuple[int, int]] | None 
             base = bases.base(selector, offset)
             if base is None:
                 trace.unresolved[f"{selector:04X}:{offset:08X}"] += 1
-                pending_call = None
+                if pending_target is None:
+                    pending_call = None
                 continue
-            address = target.static((base + offset) & 0xFFFFFFFF)
-            if pending_call is not None and (trace.inside(pending_call) or trace.inside(address)):
-                trace.calls[(pending_call, address)] += 1
-            pending_call = address if event.instruction.lstrip().startswith("call") else None
+            linear = (base + offset) & 0xFFFFFFFF
+            address = target.static(linear)
+            if pending_call is not None:
+                if pending_target is None or pending_target in (offset, linear):
+                    if trace.inside(pending_call) or trace.inside(address):
+                        trace.calls[(pending_call, address)] += 1
+                    pending_call = None
+                else:
+                    pending_age += 1           # an interrupt handler running before the target
+                    if pending_age > CALL_WINDOW:
+                        pending_call = None
+            if event.instruction.lstrip().startswith("call"):
+                pending_call, pending_target, pending_age = address, call_target(event.instruction.strip()), 0
             if trace.inside(address):
                 trace.counts[address] += 1
                 if trace.events is not None:
