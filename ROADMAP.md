@@ -28,6 +28,7 @@ requests to `joncampbell123/dosbox-x` branch `main-ai` so dbxxtender keeps runni
 | Real-mode MZ programs (`--mz`, static addresses as Ghidra's MZ loader shows them, 16-bit Watcom maps) and a second extender (DOS/32A) in CI | PR #12 |
 | Keyboard input: key specs (`--keys`, `dos_keys`, `Target.send_keys`) on the agent's `input.keyboard` (proposed upstream; CI builds that branch) | PR #13 |
 | Mouse input: mouse specs (`--mouse`, `dos_mouse`, `Target.send_mouse`) on the agent's `input.mouse` (proposed upstream) | PR #14 |
+| Screen capture: `screenshot`, `dos_screenshot`, `video.screenshot` (mode 13h, unchained 256 colours, 16-colour planar, text) on the agent's `video.capture` (proposed upstream) | PR #18 |
 | PMODE/W programs: single-instance LE entry run (stop at the extender's file close), used whenever the build has interrupt breakpoints | PR #17 |
 | DOS and DPMI call log (`calls`, `dos_calls`): caller, registers, function names and results, real and protected mode, on agent interrupt breakpoints (proposed upstream) | PR #16 |
 | Record and replay: `record`/`replay` (state + input + fixed cycles + instruction count, checked by registers and RAM), `dos_save_state`/`dos_load_state`, on the agent's `state.save`/`state.load` (proposed upstream) | PR #15 |
@@ -97,5 +98,5 @@ Snapshots, diffs and the MCP server are done (see above).
 | Execution breakpoints by linear address | Today they need CS:offset, so the adapter assumes the CS base in protected mode | not started |
 | Read and access watchpoints | gdb `rwatch`/`awatch`; memory-change breakpoints only see value changes | not started |
 | Force or warn about the normal core when stepping | With the dynamic core one step runs a whole block in protected mode | not started |
-| Framebuffer and palette capture | Graphics comparison without going through save states | not started |
+| Video state capture (`video.capture`: VGA registers, DAC palette, raw video memory) | Graphics comparison without going through save states (`screenshot`, `dos_screenshot`) | branch ready, PR to open (stacked on interrupt breakpoints) |
 | Raise `_WIN32_WINNT` in `vs/config.h` for agent builds | The named-pipe transport calls `CancelIoEx` (Vista+) while the VS config targets XP, so `Agent Debug SDL2` fails to compile; `build_dosbox.ps1` force-includes a declaration of it (raising `_WIN32_WINNT` globally breaks `enet.h`) | not started |

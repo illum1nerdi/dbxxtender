@@ -27,6 +27,7 @@ it; it drives a stock upstream build. What it adds:
 | State tooling | RAM snapshots (live, from gdb, or from DOSBox-X `.sav` files) and layout-aware diffs | done; framebuffer capture planned |
 | Symbols and traces | Ghidra symbol exports and Watcom maps; executed-address traces with call edges and per-function coverage, marked back in Ghidra | done |
 | Keyboard and mouse input | Scripted key presses and mouse events in emulated time, so a program reaches the same states on every run | done; needs a DOSBox-X build with the agent's `input.keyboard` and `input.mouse` (proposed upstream) |
+| Screen capture | The picture a program is showing (VGA text and graphics modes) as indexed pixels, palette and PNG | done; needs the agent's `video.capture` (proposed upstream) |
 | Call log | Every DOS (INT 21h) and DPMI (INT 31h) call with registers and results, in real and protected mode | done; needs the agent's interrupt breakpoints (proposed upstream) |
 
 It is meant for any DOS program: typical uses are checking a decompilation or a ground-up rebuild
@@ -266,6 +267,24 @@ analyzeHeadless <project> <name> -process GAME.EXE -noanalysis \
 From Python: `dbxxtender.trace.record(target, instructions, ranges)` returns the counts, call edges
 and stop reason; `Trace.save()` and `trace.load()` write and read the JSON.
 
+### 4a. Capture the screen
+
+`screenshot` captures what the program is showing: graphics as a PNG, and text-mode screens also
+as text. It rebuilds the picture from the VGA registers, the DAC palette and video memory, as the
+CRTC would scan them out. That covers mode 13h, unchained 256-colour layouts (mode X and the like),
+16-colour planar modes and text modes. It needs the agent's `video.capture`, which is proposed
+upstream (CI builds that branch).
+
+```sh
+python3 -m dbxxtender screenshot --dosbox-tree .dosbox-x-input --dir ./runtime --program GAME.EXE \
+    --start main --run-ms 2000 --png screen.png
+```
+
+MCP: `dos_screenshot` (mode, size, colours used, text rows, optional PNG). Python:
+`dbxxtender.video.screenshot(target)` returns indexed pixels plus the 256-entry palette, so two
+programs' screens can be compared pixel by pixel or palette entry by palette entry. Split screens,
+horizontal panning and SVGA linear modes are not handled yet.
+
 ### 5a. Log DOS and DPMI calls
 
 `calls` runs a program and logs every DOS (INT 21h) and DPMI (INT 31h) call it makes, or any other
@@ -453,6 +472,9 @@ test below on each push to main and each pull request, on both Ubuntu and Window
   MCP tools by name.
 - **Program types**: a real-mode large-model MZ program (Target API, gdb, a real-mode trace) and the LE
   program under DOS/32A.
+- **Screen capture** (job `input`): `tests/programs/video.asm` draws known pictures in mode 13h, an
+  unchained 256-colour mode, mode 12h and text mode; every pixel, the DAC palette, characters and
+  attributes must match, through the API, the CLI and MCP. The renderer is also tested offline.
 - **Call log** (job `input`): `tests/programs/calls.asm` makes five known DOS calls; the log must list
   them in order with their callers and results (matching what the program stored), honour AH filters,
   and work through the CLI and MCP; the LE program under DOS/4GW must show DPMI calls and DOS calls in

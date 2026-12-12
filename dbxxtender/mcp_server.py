@@ -145,6 +145,11 @@ class DosDebugServer:
                                      "(default true)"},
                          "path": {"type": "string", "description": "write the full log as JSON here"}}, []),
                 self.calls),
+            "dos_screenshot": (
+                "Capture the screen of the stopped program: mode, size and colours used; text-mode screens "
+                "come back as rows of text. `path` writes a PNG. Needs a DOSBox-X build with agent video.capture.",
+                _schema({"path": {"type": "string", "description": "write the picture as PNG here"}}, []),
+                self.screenshot),
             "dos_sample": (
                 "Record watched values at chosen moments: every `every` instructions, each time execution "
                 "reaches `at`, or every `interval_ms` of wall time; `count` samples after the first. "
@@ -351,6 +356,16 @@ class DosDebugServer:
         else:
             result["calls"] = [call.describe() for call in log.calls[:200]]
         if a.get("path"):
+            result["path"] = a["path"]
+        return result
+
+    def screenshot(self, a: dict[str, Any]) -> Any:
+        from . import video  # noqa: PLC0415
+
+        screen = video.screenshot(self._t())
+        result = screen.summary()
+        if a.get("path"):
+            screen.save_png(a["path"])
             result["path"] = a["path"]
         return result
 

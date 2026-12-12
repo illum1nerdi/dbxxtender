@@ -309,6 +309,26 @@ def cmd_calls(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_screenshot(args: argparse.Namespace) -> int:
+    from . import video  # noqa: PLC0415
+
+    box, target = _start_target(args)
+    with box:
+        if not _run_to_start(args, target):
+            return 1
+        if args.run_ms:
+            target.run(args.run_ms)
+        screen = video.screenshot(target)
+    if args.png:
+        screen.save_png(args.png)
+    if screen.kind == "text":
+        for row in screen.text:
+            print(row.rstrip())
+    print(f"dbxxtender: {screen.mode_name} {screen.kind} {screen.width}x{screen.height}"
+          + (f"; wrote {args.png}" if args.png else ""), flush=True)
+    return 0
+
+
 def cmd_record(args: argparse.Namespace) -> int:
     from . import keys, mouse, replay  # noqa: PLC0415
 
@@ -451,6 +471,13 @@ def main(argv: list[str] | None = None) -> int:
     cl.add_argument("--list", action="store_true", help="print every call, not just the counts")
     cl.add_argument("--out", help="JSON file to write")
     cl.set_defaults(func=cmd_calls)
+
+    shot = sub.add_parser("screenshot", help="capture the screen (VGA text and graphics modes) to PNG, and "
+                          "print text-mode screens (needs agent video.capture)")
+    program_options(shot)
+    shot.add_argument("--run-ms", type=int, default=0, help="let the program run this long first (after --start)")
+    shot.add_argument("--png", help="PNG file to write")
+    shot.set_defaults(func=cmd_screenshot)
 
     rec = sub.add_parser("record", help="save the machine at the start point, run N instructions with "
                          "scripted input, and write a recording that `replay` repeats exactly")
