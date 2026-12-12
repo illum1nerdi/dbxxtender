@@ -164,7 +164,11 @@ def run_raw(runtime: Path) -> None:
     cs = int.from_bytes(bytes.fromhex(regs[10 * 8:11 * 8]), "little")
     check("raw: interrupted inside the protected-mode loop", cs == 0x8 and eip - base in range(0x310, 0x316),
           f"cs={cs:x} eip={eip:x} base={base:x}")
-    check("raw: register write is refused", client.request("P0=00000000").startswith("E"))
+    reply = client.request("P0=efbeadde")
+    if reply == "OK":   # a build with the agent's register writes (tests/registers covers them)
+        check("raw: register write lands", client.request("g")[:8] == "efbeadde")
+    else:
+        check("raw: register write is refused on a build without register writes", reply.startswith("E"), reply)
     client.send_only("k")
     client.sock.close()
     finish_adapter(proc)

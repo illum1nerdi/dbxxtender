@@ -17,7 +17,12 @@ address space:
 * write watchpoints (`Z2`) become one agent memory-change breakpoint per byte. They fire when a
   byte's VALUE changes, so a write of the same value is not reported.
 
-Register writes (`G`, `P`) are refused: the agent has no register write method.
+Register writes (`P`, `G`, and `c ADDR`/`s ADDR`) use the agent's state.set_registers, where the
+DOSBox-X build has it (otherwise they answer an error). gdb's `set $eax = 1`, `set $pc = ADDR` and
+`jump ADDR` work: a new eip is a gdb address, converted back to EIP for the current (or newly
+written) CS, so in real mode it must lie inside that code segment. Segment registers take 16-bit
+selectors; in protected mode one that does not load is refused and nothing changes. The x87
+registers cannot be written.
 """
 from __future__ import annotations
 
@@ -165,6 +170,26 @@ class GdbServer:
         if 0 <= offset <= 0xFFFF:
             return cs, offset
         return (address >> 4) & 0xFFFF, address & 0xF
+
+    def _write_registers(self, changes: dict[str, int]) -> str:
+        """Write core registers given as gdb values (eip as a gdb address); "OK" or an error."""
+        if not changes:
+            return "OK"
+        from .target import eip_for_linear  # noqa: PLC0415
+
+        writes = dict(changes)
+        try:
+            if any(writes.get(name, 0) > 0xFFFF for name in ("cs", "ss", "ds", "es", "fs", "gs")):
+                return "E01"
+            if "eip" in writes:
+                regs = self._registers()
+                cs = writes.get("cs", _hex(regs.segments["cs"]))
+                writes["eip"] = eip_for_linear(self._runtime(writes["eip"]), regs.cpu_mode, cs, self.pm_cs_base)
+            self.client.call("state.set_registers", {"session_id": self.session_id, "registers": writes})
+        except Exception as error:  # noqa: BLE001 - no register writes in this build, or a refused selector
+            log.debug("register write %s failed: %s", changes, error)
+            return "E01"
+        return "OK"
 
     # ---- packet I/O ----------------------------------------------------------------------
 
@@ -395,8 +420,19 @@ class GdbServer:
             if index < len(X87_REGS):
                 return "xx" * X87_REGS[index][1]
             return "E45"
-        if cmd in ("G", "P"):
-            return "E01"
+        if cmd == "P":
+            number_text, value_text = packet[1:].split("=", 1)
+            number = int(number_text, 16)
+            if number >= len(CORE_REGS) or len(value_text) != 8:
+                return "E01"
+            return self._write_registers({CORE_REGS[number]: int.from_bytes(bytes.fromhex(value_text), "little")})
+        if cmd == "G":
+            body = packet[1:]
+            if len(body) < 8 * len(CORE_REGS):
+                return "E01"
+            new = [int.from_bytes(bytes.fromhex(body[8 * i:8 * i + 8]), "little") for i in range(len(CORE_REGS))]
+            old = self._register_values(self._registers())
+            return self._write_registers({CORE_REGS[i]: new[i] for i in range(len(CORE_REGS)) if new[i] != old[i]})
         if cmd == "m":
             address, length = (int(x, 16) for x in packet[1:].split(","))
             try:
@@ -420,14 +456,12 @@ class GdbServer:
                 log.debug("M %x,%x failed: %s", address, length, error)
                 return "E14"
             return "OK"
-        if cmd == "c":
+        if cmd in ("c", "s"):
             if len(packet) > 1:
-                return "E01"  # resuming at another address would need a register write
-            return self._continue()
-        if cmd == "s":
-            if len(packet) > 1:
-                return "E01"
-            return self._step()
+                reply = self._write_registers({"eip": int(packet[1:], 16)})
+                if reply != "OK":
+                    return reply
+            return self._continue() if cmd == "c" else self._step()
         if cmd in ("Z", "z"):
             kind, address, length = packet[1:].split(",")[:3]
             address_i, length_i = int(address, 16), int(length.split(";")[0], 16)

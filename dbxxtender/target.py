@@ -21,6 +21,33 @@ def as_int(value: str | int) -> int:
     return value if isinstance(value, int) else int(value, 16)
 
 
+# Registers the agent's state.set_registers takes, and the 16- and 8-bit parts Target.set_registers
+# also accepts (written as a read-modify-write of the 32-bit register).
+FULL_REGISTERS = ("eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp", "eip", "eflags",
+                  "cs", "ds", "es", "fs", "gs", "ss")
+SEGMENT_REGISTERS = ("cs", "ds", "es", "fs", "gs", "ss")
+PART_REGISTERS = {
+    **{r + "x": ("e" + r + "x", 0, 16) for r in "abcd"},
+    **{r + "l": ("e" + r + "x", 0, 8) for r in "abcd"},
+    **{r + "h": ("e" + r + "x", 8, 8) for r in "abcd"},
+    **{r: ("e" + r, 0, 16) for r in ("si", "di", "bp", "sp", "ip")},
+}
+
+
+def eip_for_linear(linear: int, cpu_mode: str, cs: int, pm_cs_base: int = 0) -> int:
+    """The EIP that puts the next instruction at a linear address, given the CS it will run with.
+
+    Real and V86 mode: CS*16 + IP, so the address must lie in CS's 64 KB. Protected mode: the
+    adapters' convention, `pm_cs_base` + EIP.
+    """
+    if cpu_mode == "protected":
+        return (linear - pm_cs_base) & 0xFFFFFFFF
+    offset = linear - cs * 16
+    if not 0 <= offset <= 0xFFFF:
+        raise ValueError(f"linear address {linear:#x} is outside code segment {cs:#06x}; set cs as well")
+    return offset
+
+
 @dataclass
 class Target:
     client: Any
@@ -66,6 +93,64 @@ class Target:
             values["pc_symbol"] = symbol
         values["cpu_mode"] = regs.cpu_mode
         return values
+
+    def registers_writable(self) -> bool:
+        """Whether this DOSBox-X build has the agent's state.set_registers method."""
+        capabilities = self.client.capabilities()
+        return bool((capabilities.get("registers") or {}).get("write"))
+
+    def set_registers(self, values: dict[str, Any]) -> dict[str, Any]:
+        """Write registers while stopped; returns registers() as they are afterwards.
+
+        Names: eax-esp, eip, eflags, cs, ds, es, fs, gs, ss; the parts ax-dx, al-dl, ah-dh, si, di,
+        bp, sp and ip; and `pc`, an address in the same form as breakpoints take (static with an
+        object map, or a symbol), turned into EIP for the new or current CS. Values are ints or
+        strings (hex with 0x, or decimal). All or nothing: in protected mode a selector that does not
+        load (or any bad value) changes no register.
+        """
+        if not values:
+            raise ValueError("no registers given")
+        if not self.registers_writable():
+            raise RuntimeError("this DOSBox-X build has no register writes (agent method state.set_registers)")
+        writes: dict[str, int] = {}
+        parts: dict[str, list[tuple[int, int, int]]] = {}
+        pc = None
+        for raw_name, raw_value in values.items():
+            name = raw_name.lower()
+            if name == "pc":
+                pc = raw_value
+                continue
+            value = raw_value if isinstance(raw_value, int) and not isinstance(raw_value, bool) \
+                else int(str(raw_value), 0)
+            if name in FULL_REGISTERS:
+                limit = 0xFFFF if name in SEGMENT_REGISTERS else 0xFFFFFFFF
+                if not 0 <= value <= limit:
+                    raise ValueError(f"{raw_name}={value:#x} does not fit the register")
+                writes[name] = value
+            elif name in PART_REGISTERS:
+                full, shift, bits = PART_REGISTERS[name]
+                if not 0 <= value < (1 << bits):
+                    raise ValueError(f"{raw_name}={value:#x} does not fit the register")
+                parts.setdefault(full, []).append((shift, bits, value))
+            else:
+                raise ValueError(f"unknown register {raw_name!r}")
+        if parts or pc is not None:
+            current = self.registers()
+            for full, pieces in parts.items():
+                if full in writes:
+                    raise ValueError(f"{full} is given with one of its parts")
+                merged = current[full]
+                for shift, bits, value in pieces:
+                    mask = ((1 << bits) - 1) << shift
+                    merged = (merged & ~mask) | (value << shift)
+                writes[full] = merged
+            if pc is not None:
+                if "eip" in writes:
+                    raise ValueError("give pc or eip/ip, not both")
+                writes["eip"] = eip_for_linear(self.runtime(self.resolve(pc)), current["cpu_mode"],
+                                               writes.get("cs", current["cs"]), self.pm_cs_base)
+        self.client.call("state.set_registers", {"session_id": self.session_id, "registers": writes})
+        return self.registers()
 
     def linear_to_segmented(self, address: int) -> tuple[int, int]:
         regs = self.client.get_registers(self.session_id)

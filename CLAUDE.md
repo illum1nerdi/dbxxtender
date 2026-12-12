@@ -54,18 +54,22 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
   `Target.send_mouse`; the CI job builds `claude/agent-mouse-input`, which has both).
   `python3 tests/input/test_input.py [<tree>]` (no tree: offline spec checks only).
 - `dbxxtender/calls.py`: DOS/DPMI call logs on the agent's interrupt breakpoints (kind `interrupt`, not in a
-  release yet; the `input` CI job builds `claude/agent-video-capture`, which stacks on the other agent
+  release yet; the `input` CI job builds `claude/agent-register-writes`, which stacks on the other agent
   branches). Return values come from a one-shot breakpoint at CS:EIP+2. `--int`/`calls` in the CLI, `dos_calls`
   in MCP. `python3 tests/calls/test_calls.py [<tree>]` (no tree: offline checks against a fake target).
 - `dbxxtender/video.py`: screens from the agent's `video.capture` (not in a release yet; the `input` job builds
-  `claude/agent-video-capture`, stacked on the other agent branches): rebuilt from CRTC/attribute registers,
+  `claude/agent-register-writes`, stacked on the other agent branches): rebuilt from CRTC/attribute registers,
   DAC and plane-interleaved video memory (byte 4*a+p = plane p, address a). `screenshot` CLI, `dos_screenshot`
   MCP. `python3 tests/video/test_video.py [<tree>]` (no tree: offline renderer checks).
 - `dbxxtender/replay.py`: `record`/`replay` (a .sav from the agent's `state.save`, input, fixed cycles, N
   instructions, final registers + RAM hash + snapshot). Recording loads its own state back before running,
   because a fresh run after a save differs slightly from runs after a load. The CI job `input` builds
-  `claude/agent-video-capture` (keyboard, mouse, save/load, interrupt breakpoints and video capture). `python3 tests/replay/test_replay.py <tree>`.
+  `claude/agent-register-writes` (keyboard, mouse, save/load, interrupt breakpoints, video capture and register writes). `python3 tests/replay/test_replay.py <tree>`.
   Stepping into a BIOS callback (e.g. INT 1Ah) can hang the agent: don't `dos_step` through INTs in tests.
+- Register writes: the agent's `state.set_registers` (not in a release yet; the `input` job builds
+  `claude/agent-register-writes`, stacked on the other agent branches). `Target.set_registers` (parts like
+  `ax`/`al` and `pc` merged client side), gdb `P`/`G`/`c ADDR`, MCP `dos_set_registers`.
+  `python3 tests/registers/test_registers.py [<tree>]` (no tree: offline checks against a fake client).
 - `Target.run` waits in 2-second slices: one agent `execution.wait` longer than the client's request
   timeout drops the connection and leaves the program running.
 - `scripts/package_dosbox.py` packs a Linux build (stripped executable, agent client, licence, source note and

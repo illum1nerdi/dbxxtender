@@ -77,6 +77,9 @@ jobs:
       - name: Screen renderer test (offline)
         run: python3 tests/video/test_video.py
 
+      - name: Register write logic (offline)
+        run: python3 tests/registers/test_registers.py
+
       - name: Launcher retry test (offline)
         run: python3 tests/launcher/test_retry.py
 
@@ -121,7 +124,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       INPUT_REPO: https://github.com/${{ github.repository_owner }}/dosbox-x.git
-      INPUT_REF: claude/agent-video-capture
+      INPUT_REF: claude/agent-register-writes
     steps:
       - uses: actions/checkout@v4
 
@@ -129,7 +132,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-            build-essential autoconf automake libtool pkg-config nasm \
+            build-essential autoconf automake libtool pkg-config nasm gdb \
             libsdl2-dev libsdl2-net-dev libpng-dev zlib1g-dev libpcap-dev \
             libfreetype-dev libasound2-dev libxkbfile-dev libxrandr-dev libslirp-dev
 
@@ -173,6 +176,9 @@ jobs:
 
       - name: Screen capture test (mode 13h, unchained, mode 12h, text)
         run: python3 tests/video/test_video.py .dosbox-x-input
+
+      - name: Register write test (Target, gdb set $reg and jump, MCP)
+        run: python3 tests/registers/test_registers.py .dosbox-x-input
 
   windows:
     runs-on: windows-2022

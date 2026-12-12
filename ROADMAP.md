@@ -90,7 +90,7 @@ Snapshots, diffs and the MCP server are done (see above).
 
 | Need | Why | Status |
 | --- | --- | --- |
-| Register writes in the agent | gdb `set $reg`, `jump`, and skipping code while testing | not started |
+| Register writes in the agent (`state.set_registers`) | gdb `set $reg`, `jump`, and skipping code while testing; all or nothing, protected-mode selectors loaded through their descriptors | branch ready, PR to open (on the video-capture branch); used by `Target.set_registers`, the gdb adapter and `dos_set_registers` |
 | Scripted keyboard input (`input.keyboard`) | Reach program states without a person (phase 3) | branch ready, PR to open |
 | Scripted mouse input (`input.mouse`) | The same for mouse-driven programs | branch ready, PR to open (stacked on keyboard) |
 | Save state and load state as agent methods (`state.save`, `state.load`), RTC kept in save states | `debugger.execute_command` allows only HELP, CPU and PIC, so `SAVESTATE` is unreachable; record/replay | branch ready, PR to open (stacked on mouse) |

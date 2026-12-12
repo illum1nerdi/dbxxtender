@@ -13,7 +13,7 @@ the original `.exe`.
 
 DOSBox-X's `-ai` release line (`dosbox-x-v2026.12.01-ai` and later) ships a JSON-RPC debugger agent:
 a local Unix socket through which a program can start a DOS executable, stop it, step it, set
-breakpoints and read or write memory and registers. It also has a headless debugger mode, so none of
+breakpoints, read registers and read or write memory. It also has a headless debugger mode, so none of
 this needs a window, a terminal or a person.
 
 dbxxtender builds on that agent from the outside. It is **not** a fork of DOSBox-X and never patches
@@ -29,6 +29,7 @@ it; it drives a stock upstream build. What it adds:
 | Keyboard and mouse input | Scripted key presses and mouse events in emulated time, so a program reaches the same states on every run | done; needs a DOSBox-X build with the agent's `input.keyboard` and `input.mouse` (proposed upstream) |
 | Screen capture | The picture a program is showing (VGA text and graphics modes) as indexed pixels, palette and PNG | done; needs the agent's `video.capture` (proposed upstream) |
 | Call log | Every DOS (INT 21h) and DPMI (INT 31h) call with registers and results, in real and protected mode | done; needs the agent's interrupt breakpoints (proposed upstream) |
+| Register writes | gdb `set $reg`, `set $pc` and `jump`; MCP `dos_set_registers`; skip code or force a branch while testing | done; needs the agent's `state.set_registers` (proposed upstream) |
 
 It is meant for any DOS program: typical uses are checking a decompilation or a ground-up rebuild
 against the original `.exe`, finding which code writes a piece of state, and capturing program state
@@ -77,7 +78,7 @@ Setup (Linux x86-64; needs git, Python 3.10+ and nasm):
    - quickest: `python3 scripts/get_dosbox.py .dosbox-x-plus --variant plus` downloads a
      prebuilt one (it needs the runtime libraries listed at the top of that script);
    - or build it, about 12 minutes:
-     `scripts/build_dosbox.sh .dosbox-x-plus claude/agent-video-capture https://github.com/OWNER/dosbox-x.git`
+     `scripts/build_dosbox.sh .dosbox-x-plus claude/agent-register-writes https://github.com/OWNER/dosbox-x.git`
      (build dependencies: the apt list in .github/workflows/ci.yml).
    Check it with `tests/smoke/run.sh .dosbox-x-plus`.
 3. Register the MCP server (stdio) with your MCP client, with the dbxxtender folder as working
@@ -111,7 +112,7 @@ There are two builds to choose from:
 | Build | Command | What the agent can do with it |
 | --- | --- | --- |
 | Stock `-ai` release (pinned tag) | `scripts/build_dosbox.sh .dosbox-x` (Windows: `scripts\build_dosbox.ps1 -Dest .dosbox-x`) | Start, stop, step, breakpoints, watchpoints, memory and registers, snapshots and diffs, traces, sampling, state dumps, gdb/Ghidra |
-| Branch with the agent methods proposed upstream | `scripts/build_dosbox.sh .dosbox-x-plus claude/agent-video-capture https://github.com/OWNER/dosbox-x.git` (OWNER: this repository's owner, as in `INPUT_REPO` in `.github/workflows/ci.yml`) | All of the above, plus keyboard and mouse input, save/load state and record/replay, DOS and DPMI call logs, screen capture, and PMODE/W programs |
+| Branch with the agent methods proposed upstream | `scripts/build_dosbox.sh .dosbox-x-plus claude/agent-register-writes https://github.com/OWNER/dosbox-x.git` (OWNER: this repository's owner, as in `INPUT_REPO` in `.github/workflows/ci.yml`) | All of the above, plus keyboard and mouse input, save/load state and record/replay, DOS and DPMI call logs, screen capture, and PMODE/W programs |
 
 The second build is what CI tests the extra features against. It is built and tested on Linux only
 so far. On Windows, use the stock build until a DOSBox-X release includes these methods, or run
@@ -196,6 +197,7 @@ Things an agent can then do by itself, with the tool that does it:
 | Compare memory before and after | `dos_snapshot` twice, then `dos_diff` (with a layout file to name fields) |
 | Check the screen | `dos_screenshot` (PNG, text rows in text modes) |
 | Press keys, move the mouse | `dos_keys` (`'enter wait:500 "hello"'`), `dos_mouse` (`'move:40,-16 click'`) |
+| Skip code or force a branch | `dos_set_registers` with `pc` (or a flag, e.g. `eflags`) at a stop, then `dos_run` |
 | Go back to a known point | `dos_save_state`, then `dos_load_state` as often as needed |
 | Compare an original with a rebuild | `dos_dump_state` in both (one spec file), then `dos_compare_state` |
 
@@ -347,7 +349,7 @@ How the adapter presents the guest:
 | Breakpoints | `break *addr` becomes an agent execution breakpoint at CS:offset for the current CS |
 | Watchpoints | `watch` (write) works: one agent memory-change breakpoint per byte. It fires when a byte's value changes, so writing the same value is not reported. `rwatch`/`awatch` are not supported |
 | Stepping | `stepi` steps one instruction; Ctrl-C interrupts a running program |
-| Registers | Read only. The agent cannot write registers, so `set $eax = ...` and `jump` fail |
+| Registers | `set $eax = ...`, `set $pc = ...` and `jump` work on a DOSBox-X build with agent register writes (the upstream branches; the release refuses them). A new `$pc` is converted back to EIP for the current CS, so in real mode it must lie in that segment. In protected mode a selector that does not load is refused and nothing changes. x87 registers cannot be written |
 | CPU core | The launcher sets `core=normal`: the dynamic core runs whole blocks, so steps and breakpoints would skip instructions in protected mode |
 
 `-v` logs every protocol packet.
@@ -632,6 +634,7 @@ library only, no extra packages), for any MCP client; Step 3 of the guide shows 
 | --- | --- |
 | `dos_start` | Start a program (`dir`, `program`, optional `arguments`, `memsize_mb`, `pm_cs_base`, `le`, `mz`, `symbols`) in a fresh headless DOSBox-X, stopped at its first instruction (its LE entry point with `le: true`) |
 | `dos_registers` | CPU registers as integers, plus `pc` (static address), `pc_linear`, `pc_symbol` and `cpu_mode` |
+| `dos_set_registers` | Write registers by name (`eax`, `ax`, `al`, `ds`, `eflags`, ... and `pc`, an address like `dos_break` takes); all or nothing; returns the registers (build with the upstream branches) |
 | `dos_read_memory` / `dos_write_memory` | Linear (or physical) memory as hex, up to 64 KB per read |
 | `dos_step` | Execute `count` instructions |
 | `dos_run` | Continue until a breakpoint, watchpoint or exit; pause after `timeout_ms` |
@@ -670,6 +673,9 @@ The client's methods include `start`, `step`, `get_registers`, `read_memory`, `w
 `create_execution_breakpoint`, `create_breakpoint` (`memory_change`), `continue_`, `pause`, `wait`
 and `stop`. Register values come back as hex strings with 32-bit names (`ecx`, not `cx`); the
 program must be an 8.3 DOS file name inside the `C:` folder; one session runs per DOSBox-X process.
+`dbxxtender.target.Target` wraps a session in linear (or static) addresses; its `set_registers()` writes
+registers by name, including 16- and 8-bit parts and `pc`, on a build with the agent's
+`state.set_registers`.
 
 ## Tests and CI
 
@@ -706,6 +712,12 @@ test below on each push to main and each pull request, on both Ubuntu and Window
   motion against its own loop counter and reads the RTC; a recording with input must replay to
   byte-identical RAM twice, a recording with one key moved 30 ms must be caught, and MCP must save
   and load a state.
+- **Register writes** (job `input`): `tests/programs/regs.asm` has one block per register; a written
+  EAX must be stored, a written EIP must run a block the program skips, a written carry flag must
+  decide an ADC and a written DS must move a store. In 32-bit protected mode (PM32.COM) selectors that
+  do not load must be refused with no register changed, and a written EDI must move the loop's
+  counter. Real gdb then uses `set $reg`, `set $pc` and `jump`, and MCP `dos_set_registers` runs the
+  real-mode program from a new `pc`. The Target and gdb packet logic is also tested offline.
 - **Keyboard and mouse input** (Ubuntu, job `input`, on a DOSBox-X build of the branch that adds
   `input.keyboard`, `input.mouse`, `state.save`, `state.load` and interrupt breakpoints): `tests/programs/keys.asm` hooks INT 9 and reads the BIOS, and a
   key spec typed through the Python API, `until --keys` and MCP `dos_keys` must arrive as the expected
