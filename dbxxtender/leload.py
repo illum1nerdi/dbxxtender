@@ -182,13 +182,20 @@ def _real_run(box: Any, program: str, arguments: list[str], le_file: lemod.LeFil
     if selector is None:
         raise RuntimeError("no protected-mode selector maps the entry point yet")
     bp = client.create_execution_breakpoint(session.id, selector, entry)
-    op = client.continue_(session.id)
-    session = _wait_stop(client, session.id, op.id, timeout_s, "the LE entry point")
+    # A stop that is not the breakpoint (the emulator can pause for its own reasons) is resumed.
+    stops = []
+    for _ in range(8):
+        op = client.continue_(session.id)
+        session = _wait_stop(client, session.id, op.id, timeout_s, "the LE entry point")
+        regs = client.get_registers(session.id)
+        pc = (cs_base + _h(regs.instruction_pointer)) & 0xFFFFFFFF
+        if _h(regs.segments["cs"]) == cs and pc == entry:
+            break
+        reason = session.stop_reason.kind if session.stop_reason is not None else "?"
+        stops.append(f"{_h(regs.segments['cs']):#x}:{pc:#x} ({reason})")
+    else:
+        raise RuntimeError(f"never stopped at the entry point {entry:#x}; stops: {', '.join(stops)}")
     client.delete_breakpoint(session.id, bp.id)
-    regs = client.get_registers(session.id)
-    pc = (cs_base + _h(regs.instruction_pointer)) & 0xFFFFFFFF
-    if _h(regs.segments["cs"]) != cs or pc != entry:
-        raise RuntimeError(f"stopped at {_h(regs.segments['cs']):#x}:{pc:#x}, expected the entry point {entry:#x}")
     snap = take(client, session.id, memory_address, memory_size)
     if lemod.locate(le_file, snap.memory).placements != object_map.placements:
         raise RuntimeError("the objects loaded somewhere else on the second run")
