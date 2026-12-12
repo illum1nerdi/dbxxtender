@@ -23,7 +23,7 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
   blocks, so agent steps and breakpoints skip instructions in protected mode.
 - `dbxxtender/launcher.py` starts DOSBox-X headless; `dbxxtender/gdbstub.py` is the GDB server
   (linear addresses, eip reported linear). Tests: `tests/smoke/run.sh <tree>`,
-  `python3 tests/gdb/test_gdb.py <tree>`, `python3 tests/snapshot/test_snapshot.py <tree>`, `python3 tests/mcp/test_mcp.py <tree>`, `python3 tests/le/test_le.py <tree>` (includes traces and sampling),
+  `python3 tests/gdb/test_gdb.py <tree>`, `python3 tests/snapshot/test_snapshot.py <tree>`, `python3 tests/mcp/test_mcp.py <tree>`, `python3 tests/le/test_le.py <tree>` (includes traces, sampling and state dumps),
   `python3 tests/ghidra/test_ghidra.py <tree> <ghidra dir>` (`scripts/get_ghidra.py` fetches Ghidra and builds the LE loader; Java 21).
 - `dbxxtender/le.py` parses LE files and locates their objects in RAM; `dbxxtender/leload.py` runs an LE
   program to its entry point (scout run in one DOSBox-X instance, real run in a fresh one: stopping a
@@ -39,4 +39,7 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
 - `dbxxtender/sample.py`: watch lists, sampling to TSV (every N instructions via the trace counter, at an
   address, on a timer) and `run_until` (value-change watchpoints on the bytes a condition reads; conditions
   are a whitelisted AST); `python3 tests/sample/test_sample.py` needs no emulator.
+- `dbxxtender/state.py`: `dbxx-state 1` dumps (spec in `docs/state-format.md`; keep it, the parser and
+  `include/dbxx_state.h` in step), spec files, `compare`; `python3 tests/state/test_state.py` needs no emulator.
+  `tests/programs/rebuild.c` is the "rebuild" the LE test compares against.
 - `ROADMAP.md` is the plan; update its tables when an item lands.

@@ -276,7 +276,30 @@ It prints the values and registers as JSON (exit code 2 if the condition never h
 bitwise operators and `name[i]`; dotted names like `player.health` are just field names. From
 Python: `dbxxtender.sample.sample()`, `run_until()` and `run_instructions()`.
 
-### 7. Let an AI agent debug through MCP
+### 7. Compare the original against a rebuild
+
+A state dump is a small text file of named values (`dbxx-state 1`, specified in
+[docs/state-format.md](docs/state-format.md)). dbxxtender writes the original program's, reading
+memory as a spec file describes; a rebuild or decompiled port writes its own with the single C header
+[`include/dbxx_state.h`](include/dbxx_state.h) (or any code that prints lines); `compare` lists what
+differs.
+
+```sh
+# the original, at the 120th arrival at end_frame
+python3 -m dbxxtender dump --dosbox-tree .dosbox-x --dir ./runtime --program GAME.EXE --le \
+    --symbols game.sym --spec game.spec --at end_frame --hit 120 --out original.state
+# or from an existing save state
+python3 -m dbxxtender dump --snapshot 3.sav --spec game.spec --out original.state
+
+python3 -m dbxxtender compare original.state rebuild.state --tolerance 'camera.*=0.001' --ignore 'debug.*'
+```
+
+A spec file has `value NAME ADDRESS TYPE [COUNT]` and `struct NAME BASE LAYOUT [COUNT STRIDE]` lines
+(addresses and bases may be symbols; layouts are the snapshot-diff layout files). `dump --until EXPR`
+picks the moment by a condition over the spec's names instead. `compare` exits 1 when the files
+differ and prints JSON with `--json`.
+
+### 8. Let an AI agent debug through MCP
 
 `python3 -m dbxxtender mcp --dosbox-tree .dosbox-x` serves MCP tools on stdin/stdout (standard
 library only, no extra packages). To add it to Claude Code:
@@ -299,6 +322,7 @@ claude mcp add dbxxtender -- python3 -m dbxxtender mcp --dosbox-tree /abs/path/.
 | `dos_trace` | Record `instructions` instructions: per-function coverage, hottest addresses and call edges; optional `ranges` and a JSON `path` for MarkCoverage.java |
 | `dos_sample` | Record watched values every N instructions, at an address, or on a timer; optional `until` and TSV `path` |
 | `dos_run_until` | Run until a condition over watched values holds; stops at the instruction that made it true |
+| `dos_dump_state` / `dos_compare_state` | Write a state dump from a spec file where the program stands; compare two dumps |
 | `dos_symbol` | Look up a symbol's address, or the symbol at an address |
 | `dos_stop` | End the program and DOSBox-X |
 
@@ -306,7 +330,7 @@ Addresses accept integers, hex strings or, with a symbol file, names like `main`
 With `le: true`, addresses inside an LE program's objects are its static ones (see `--le` above).
 Errors come back as tool errors with the reason, so the agent can correct itself.
 
-### 8. Drive DOSBox-X from your own script
+### 9. Drive DOSBox-X from your own script
 
 Scripts can also talk to the agent directly. `dbxxtender/launcher.py` starts DOSBox-X headless and
 returns the agent client that ships in the DOSBox-X tree (`.dosbox-x/client/python/dosbox_agent`):
@@ -337,12 +361,13 @@ test below on each push to main and each pull request, on both Ubuntu and Window
   watchpoint and interrupts with Ctrl-C.
 - **Snapshots**: two snapshots one loop iteration apart, diffed against a layout; a synthetic `.sav`.
 - **MCP**: speaks the protocol over stdio and runs every tool against the same program.
-- **Symbols**, **trace recorder** and **sampling**: offline tests (the last two against a fake
+- **Symbols**, **trace recorder**, **sampling** and **state dumps**: offline tests (the last two against a fake
   agent: chunking, segment bases, ranges, call edges, exact instruction counts, conditions).
 - **LE program**: `tests/programs/le32.c`, built with Open Watcom and run under DOSBox-X's DOS/4GW;
   object location, gdb on static addresses, symbols from the linker map, a 25000-instruction trace
-  with coverage and call edges, sampling at a function and run-until on a counter, and the MCP
-  tools by name.
+  with coverage and call edges, sampling at a function and run-until on a counter, a state dump
+  compared against `tests/programs/rebuild.c` (built with `dbxx_state.h`, run under DOS/4GW), and the
+  MCP tools by name.
 - **Ghidra**: headless Ghidra with the LE loader imports the same program; its layout and bytes must
   agree with the adapter, exported symbols must load, and MarkCoverage.java must mark a recorded
   trace's functions.

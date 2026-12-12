@@ -24,6 +24,7 @@ requests to `joncampbell123/dosbox-x` branch `main-ai` so dbxxtender keeps runni
 | Symbols: Ghidra export script, Watcom maps, names in gdb, MCP and diffs | PR #8 |
 | Trace and coverage: executed addresses, call edges and per-function coverage to JSON (`trace`, `dos_trace`), MarkCoverage.java for Ghidra | PR #9 |
 | Sampling (every N instructions, at an address, on a timer) to TSV and run-until a condition (`sample`, `until`, `dos_sample`, `dos_run_until`) | PR #10 |
+| State dumps for comparing an original with a rebuild: `dbxx-state 1` format, spec files, `dump`/`compare`, C writer `include/dbxx_state.h` | PR #11 |
 
 ## Phase 1: observe the original program
 
@@ -46,9 +47,10 @@ Snapshots, diffs and the MCP server are done (see above).
    addresses or layout fields) every N instructions, at an address (per frame) or on a timer, to
    TSV; `until` runs until an expression such as `player.health < 50` holds, using value-change
    watchpoints so the program runs at full speed in between.
-5. **Cross-program state comparison**. A documented dump format (layout-described structures) that
-   a native rebuild or a decompiled port can also write, so the original and the new program can be
-   diffed at matching moments.
+5. **Cross-program state comparison**: done. `docs/state-format.md` specifies `dbxx-state 1`, a
+   line-based dump of named values; `dump` writes the original's from a spec file (at an address hit,
+   on a condition, or from a snapshot), `include/dbxx_state.h` lets a native rebuild write the same,
+   and `compare` diffs two dumps with tolerances and ignore patterns.
 
 ## Phase 3: determinism
 

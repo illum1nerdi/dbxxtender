@@ -8,6 +8,9 @@
     python3 -m dbxxtender sample ... --watch health=0x1A2B40:s16 (--every N | --at ADDR | --interval-ms MS) \
         --count 100 [--until EXPR] --out samples.tsv
     python3 -m dbxxtender until ... --watch health=0x1A2B40:s16 --until "health < 50"
+    python3 -m dbxxtender dump ... --spec state.spec (--at ADDR [--hit N] | --until EXPR) --out original.state
+    python3 -m dbxxtender dump --snapshot game.sav --spec state.spec --out original.state
+    python3 -m dbxxtender compare original.state rebuild.state [--tolerance 'camera.*=0.001'] [--ignore 'debug.*']
 
 Starts DOSBox-X headless, starts the program stopped at its entry point, and serves the GDB
 remote protocol on 127.0.0.1:<port> until gdb kills or detaches (or Ctrl-C here).
@@ -168,6 +171,82 @@ def cmd_until(args: argparse.Namespace) -> int:
     return 0 if result.get("condition_met") else 2
 
 
+def _meta(pairs: list[str]) -> dict[str, str]:
+    meta = {}
+    for pair in pairs:
+        key, _, value = pair.partition("=")
+        meta[key.strip()] = value.strip()
+    return meta
+
+
+def cmd_dump(args: argparse.Namespace) -> int:
+    from . import sample, state  # noqa: PLC0415
+
+    meta = _meta(args.meta)
+    if args.snapshot:
+        table = None
+        if args.symbols:
+            from . import symbols  # noqa: PLC0415
+
+            table = symbols.load(args.symbols, args.le_file)
+        resolve = table.resolve if table is not None else (lambda v: int(v, 0))
+        snap = snapshot.load(args.snapshot)
+        watches = state.load_spec(args.spec, resolve)
+        result = state.capture(lambda a, n: snap.read(snap.to_runtime(a), n), watches,
+                               {"source": Path(args.snapshot).name, **meta})
+        result.save(args.out)
+        print(f"dbxxtender: {len(result.values)} values from {args.snapshot}; wrote {args.out}", flush=True)
+        return 0
+    if not (args.dosbox_tree and args.dir and args.program):
+        raise SystemExit("dbxxtender: dump needs --snapshot, or --dosbox-tree, --dir and --program")
+    box, target = _start_target(args)
+    with box:
+        if not _run_to_start(args, target):
+            return 1
+        watches = state.load_spec(args.spec, target.resolve)
+        moment = "start"
+        if args.at is not None:
+            breakpoint_id = target.add_breakpoint(args.at)
+            for _ in range(args.hit):
+                stop = target.run(args.timeout * 1000)
+                if stop.get("breakpoint_id") != breakpoint_id:
+                    print(f"dbxxtender: stopped before hit {args.hit} of {args.at}: {stop}", file=sys.stderr)
+                    return 1
+            target.delete_breakpoint(breakpoint_id)
+            moment = f"{args.at} hit {args.hit}"
+        elif args.until:
+            stop = sample.run_until(target, sample.Condition(args.until), watches, timeout_ms=args.timeout * 1000)
+            if not stop.get("condition_met"):
+                print(f"dbxxtender: {args.until!r} never held: {stop}", file=sys.stderr)
+                return 2
+            moment = f"until {args.until}"
+        regs = target.registers()
+        result = state.capture(target.read, watches, {"program": args.program, "moment": moment,
+                                                      "pc": f"0x{regs['pc']:x}", **meta})
+        result.save(args.out)
+    print(f"dbxxtender: {len(result.values)} values at {moment}; wrote {args.out}", flush=True)
+    return 0
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    from . import state  # noqa: PLC0415
+
+    a, b = state.load(args.a), state.load(args.b)
+    tolerances = {}
+    for item in args.tolerance:
+        pattern, _, amount = item.rpartition("=")
+        tolerances[pattern] = float(amount)
+    differences = state.compare(a, b, tolerances, args.ignore)
+    if args.json:
+        print(json.dumps({"same": not differences, "compared": len(set(a.values) | set(b.values)),
+                          "differences": [d.to_json() for d in differences]}, indent=1))
+    else:
+        for d in differences:
+            print(d)
+        print(f"{len(differences)} difference(s)" if differences else "same")
+    return 1 if differences else 0
+
+
 def cmd_trace(args: argparse.Namespace) -> int:
     from . import trace  # noqa: PLC0415
 
@@ -226,10 +305,10 @@ def main(argv: list[str] | None = None) -> int:
     dif.add_argument("--le", metavar="EXE", help="LE executable, needed when --symbols is a Watcom map")
     dif.set_defaults(func=cmd_diff)
 
-    def program_options(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--dosbox-tree", required=True, help="DOSBox-X source tree with src/dosbox-x built")
-        p.add_argument("--dir", required=True, help="folder mounted as C: that holds the program")
-        p.add_argument("--program", required=True, help="8.3 DOS file name to start, e.g. GAME.EXE")
+    def program_options(p: argparse.ArgumentParser, required: bool = True) -> None:
+        p.add_argument("--dosbox-tree", required=required, help="DOSBox-X source tree with src/dosbox-x built")
+        p.add_argument("--dir", required=required, help="folder mounted as C: that holds the program")
+        p.add_argument("--program", required=required, help="8.3 DOS file name to start, e.g. GAME.EXE")
         p.add_argument("arguments", nargs="*", help="arguments for the DOS program")
         p.add_argument("--le", action="store_true", help="LE executable: start at its LE entry point and "
                        "use static addresses")
@@ -277,6 +356,31 @@ def main(argv: list[str] | None = None) -> int:
     watch_options(un)
     un.add_argument("--until", required=True, metavar="EXPR", help='condition, e.g. "health < 50"')
     un.set_defaults(func=cmd_until)
+
+    du = sub.add_parser("dump", help="write the values a spec file names as a state dump (from a live "
+                        "program at a chosen moment, or from a snapshot)")
+    program_options(du, required=False)
+    du.add_argument("--spec", required=True, help="spec file: 'value NAME ADDRESS TYPE [COUNT]' and "
+                    "'struct NAME BASE LAYOUT [COUNT STRIDE]' lines")
+    moment = du.add_mutually_exclusive_group()
+    moment.add_argument("--at", metavar="ADDR", help="dump when execution reaches ADDR (or symbol)")
+    moment.add_argument("--until", metavar="EXPR", help="dump when EXPR over the spec's names first holds")
+    du.add_argument("--hit", type=int, default=1, help="with --at: dump at the N-th arrival (default 1)")
+    du.add_argument("--snapshot", metavar="FILE", help="read a .dbxsnap or DOSBox-X .sav instead of running")
+    du.add_argument("--le-file", metavar="EXE", help="with --snapshot and a Watcom map: the LE executable")
+    du.add_argument("--meta", action="append", default=[], metavar="KEY=VALUE", help="extra @metadata lines")
+    du.add_argument("--out", required=True, help="state file to write")
+    du.set_defaults(func=cmd_dump)
+
+    co = sub.add_parser("compare", help="compare two state dumps (exit code 1 if they differ)")
+    co.add_argument("a")
+    co.add_argument("b")
+    co.add_argument("--tolerance", action="append", default=[], metavar="PATTERN=AMOUNT",
+                    help="allowed absolute difference for names matching PATTERN (fnmatch), repeatable")
+    co.add_argument("--ignore", action="append", default=[], metavar="PATTERN",
+                    help="skip names matching PATTERN (fnmatch), repeatable")
+    co.add_argument("--json", action="store_true", help="print JSON")
+    co.set_defaults(func=cmd_compare)
 
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,

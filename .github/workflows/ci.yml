@@ -65,6 +65,9 @@ jobs:
       - name: Sampling and condition test (offline)
         run: python3 tests/sample/test_sample.py
 
+      - name: State dump format test (offline)
+        run: python3 tests/state/test_state.py
+
       - name: LE program test (object map, gdb with static addresses)
         run: python3 tests/le/test_le.py .dosbox-x
 
@@ -151,6 +154,9 @@ jobs:
 
       - name: Sampling and condition test (offline)
         run: python tests/sample/test_sample.py
+
+      - name: State dump format test (offline)
+        run: python tests/state/test_state.py
 
       - name: LE program test (object map, gdb with static addresses)
         run: python tests/le/test_le.py .dosbox-x
