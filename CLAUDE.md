@@ -51,6 +51,11 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
   `Target.send_keys`. `dbxxtender/mouse.py`: the same for `input.mouse` (`--mouse`, `dos_mouse`,
   `Target.send_mouse`; the CI job builds `claude/agent-mouse-input`, which has both).
   `python3 tests/input/test_input.py [<tree>]` (no tree: offline spec checks only).
+- `dbxxtender/replay.py`: `record`/`replay` (a .sav from the agent's `state.save`, input, fixed cycles, N
+  instructions, final registers + RAM hash + snapshot). Recording loads its own state back before running,
+  because a fresh run after a save differs slightly from runs after a load. The CI job `input` builds
+  `claude/agent-save-state` (keyboard, mouse and save/load). `python3 tests/replay/test_replay.py <tree>`.
+  Stepping into a BIOS callback (e.g. INT 1Ah) can hang the agent: don't `dos_step` through INTs in tests.
 - `Target.run` waits in 2-second slices: one agent `execution.wait` longer than the client's request
   timeout drops the connection and leaves the program running.
 - `ROADMAP.md` is the plan; update its tables when an item lands.

@@ -338,6 +338,23 @@ driver's ratio, by default one pixel per mickey across and one per two down), `c
 counts, the event handler), the PS/2 mouse and a serial mouse, with no host cursor involved.
 From Python: `dbxxtender.mouse.parse()` and `Target.send_mouse()`.
 
+### 7b. Record a run and replay it exactly
+
+```sh
+python3 -m dbxxtender record --dosbox-tree .dosbox-x-input --dir ./runtime --program GAME.EXE \
+    --cycles 'fixed 20000' --keys 'wait:500 enter' --instructions 5000000 --out run.dbxrec
+python3 -m dbxxtender replay run.dbxrec --dosbox-tree .dosbox-x-input --dir ./runtime   # prints "same"
+```
+
+`record` saves the whole machine where the program stands (its entry point, or `--start`), loads
+it back, queues the `--keys`/`--mouse` input and runs that many instructions; the folder keeps
+the state, the input, and the registers, RAM hash and RAM snapshot it ended with. `replay` repeats
+it in a fresh DOSBox-X and exits 1, listing what differs, if the machine does not end the same
+(`--snapshot-out` writes the replay's RAM for `dbxxtender diff`). It needs fixed cycles: with
+`cycles=max` the emulated time an instruction takes depends on the host. The MCP tools
+`dos_save_state` and `dos_load_state` save and restore the machine by name. Needs the agent's
+`state.save` and `state.load` (proposed upstream, in the same branch as input).
+
 ### 8. Let an AI agent debug through MCP
 
 `python3 -m dbxxtender mcp --dosbox-tree .dosbox-x` serves MCP tools on stdin/stdout (standard
@@ -409,8 +426,12 @@ test below on each push to main and each pull request, on both Ubuntu and Window
   MCP tools by name.
 - **Program types**: a real-mode large-model MZ program (Target API, gdb, a real-mode trace) and the LE
   program under DOS/32A.
+- **Record and replay** (job `input`): `tests/programs/replay.asm` logs timer ticks, keys and mouse
+  motion against its own loop counter and reads the RTC; a recording with input must replay to
+  byte-identical RAM twice, a recording with one key moved 30 ms must be caught, and MCP must save
+  and load a state.
 - **Keyboard and mouse input** (Ubuntu, job `input`, on a DOSBox-X build of the branch that adds
-  `input.keyboard` and `input.mouse`): `tests/programs/keys.asm` hooks INT 9 and reads the BIOS, and a
+  `input.keyboard`, `input.mouse`, `state.save` and `state.load`): `tests/programs/keys.asm` hooks INT 9 and reads the BIOS, and a
   key spec typed through the Python API, `until --keys` and MCP `dos_keys` must arrive as the expected
   scancodes and characters; `tests/programs/mouse.asm` polls INT 33h, and mouse specs sent through the
   same three routes must move its cursor, motion counters and buttons exactly. The spec parsers are
