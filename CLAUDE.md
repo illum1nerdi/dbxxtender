@@ -11,7 +11,9 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
   save states, memory dumps or traces of them.
 - **Keep the repo general-purpose**: never name the owner, the owner's other projects or specific
   games in code, docs, commits or PR text. dbxxtender is for any DOS program.
-- Build DOSBox-X with `scripts/build_dosbox.sh` (pinned release tag inside). Run it headless:
+- Build DOSBox-X with `scripts/build_dosbox.sh` (pinned release tag inside), or on Windows
+  `scripts/build_dosbox.ps1` (MSBuild, `Agent Debug SDL2|x64`; keep both tags in step). On Windows the
+  launcher uses a named pipe; keep everything in `launcher.py` and the tests portable to both. Run it headless:
   `SDL_VIDEODRIVER=dummy`, stdin from `/dev/null`, conf `[dosbox] debugger headless=true`,
   `--agent-config <env file>`, `-nopromptquit`.
 - The agent's Python client lives in the DOSBox-X tree (`client/python/dosbox_agent`); import it from

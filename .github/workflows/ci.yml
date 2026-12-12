@@ -2,7 +2,9 @@ name: ci
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   smoke:
@@ -42,3 +44,48 @@ jobs:
 
       - name: MCP server test
         run: python3 tests/mcp/test_mcp.py .dosbox-x
+
+  windows:
+    runs-on: windows-2022
+    env:
+      DOSBOX_REF: dosbox-x-v2026.12.01-ai
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: microsoft/setup-msbuild@v2
+
+      - name: Install nasm and gdb
+        shell: pwsh
+        run: |
+          choco install nasm -y --no-progress
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-gdb"
+          "GDB=C:\msys64\mingw64\bin\gdb.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Cache DOSBox-X build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: .dosbox-x
+          key: dosbox-x-${{ runner.os }}-${{ env.DOSBOX_REF }}-${{ hashFiles('scripts/build_dosbox.ps1', 'scripts/windows/**') }}
+
+      - name: Build stock DOSBox-X with the RPC agent
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: scripts\build_dosbox.ps1 -Dest .dosbox-x -Ref $env:DOSBOX_REF
+
+      - name: Headless smoke test (named pipe)
+        run: python tests/smoke/smoke.py .dosbox-x
+
+      - name: GDB adapter test (real gdb, 32-bit protected mode)
+        run: python tests/gdb/test_gdb.py .dosbox-x
+
+      - name: Snapshot and diff test
+        run: python tests/snapshot/test_snapshot.py .dosbox-x
+
+      - name: MCP server test
+        run: python tests/mcp/test_mcp.py .dosbox-x

@@ -2,7 +2,7 @@
 protected mode through dbxxtender's GDB server. No person and no display needed.
 
 Usage: python3 tests/gdb/test_gdb.py <dosbox-x tree>
-Needs gdb and nasm on PATH. Exit code 0 means every check passed.
+Needs gdb (or $GDB) and nasm on PATH. Exit code 0 means every check passed.
 """
 from __future__ import annotations
 
@@ -84,8 +84,8 @@ def run_gdb(runtime: Path, scratch: Path) -> None:
     proc, port = start_adapter(runtime)
     script = scratch / "commands.gdb"
     snap = scratch / "at_breakpoint.dbxsnap"
-    script.write_text(GDB_SCRIPT.format(port=port, snap=snap))
-    result = subprocess.run(["gdb", "-batch", "-nx", "-x", str(script)], capture_output=True, text=True,
+    script.write_text(GDB_SCRIPT.format(port=port, snap=snap.as_posix()))
+    result = subprocess.run([os.environ.get("GDB", "gdb"), "-batch", "-nx", "-x", str(script)], capture_output=True, text=True,
                             timeout=120)
     output = result.stdout + result.stderr
     print(output, flush=True)

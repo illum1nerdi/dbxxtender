@@ -18,6 +18,7 @@ requests to `joncampbell123/dosbox-x` branch `main-ai` so dbxxtender keeps runni
 | GDB remote-protocol adapter: i386 registers, linear memory, breakpoints, `stepi`, write watchpoints, Ctrl-C; tested with real gdb on 32-bit protected-mode code | PR #2 |
 | RAM snapshots, `.sav` loading, layout-aware diff, gdb `monitor snapshot` | PR #3 |
 | MCP server (stdio): start, registers, memory, step, run, breakpoints, watchpoints, snapshot, diff | PR #4 |
+| Windows: named-pipe transport in the launcher, MSBuild script for the agent build, Windows CI job | PR #5 |
 
 ## Phase 1: observe the original program
 
@@ -53,8 +54,7 @@ Snapshots, diffs and the MCP server are done (see above).
 
 8. **More program types in the test suite**: real-mode `.EXE` with relocations, a DOS/4GW-style LE
     executable built from source, and other extenders, so each memory model is covered in CI.
-9. **Windows support** *(local setup)*: the agent uses a named pipe on Windows. Add that transport
-    to the launcher and a Windows CI job.
+9. **Windows support**: done (see above).
 
 ## Upstream pull requests to DOSBox-X `main-ai`
 
@@ -67,3 +67,4 @@ Snapshots, diffs and the MCP server are done (see above).
 | Read and access watchpoints | gdb `rwatch`/`awatch`; memory-change breakpoints only see value changes | not started |
 | Force or warn about the normal core when stepping | With the dynamic core one step runs a whole block in protected mode | not started |
 | Framebuffer and palette capture | Graphics comparison without going through save states | not started |
+| Raise `_WIN32_WINNT` in `vs/config.h` for agent builds | The named-pipe transport calls `CancelIoEx` (Vista+) while the VS config targets XP, so `Agent Debug SDL2` fails to compile; `build_dosbox.ps1` force-includes a declaration of it (raising `_WIN32_WINNT` globally breaks `enet.h`) | not started |
