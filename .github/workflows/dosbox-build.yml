@@ -32,7 +32,7 @@ jobs:
             ref: dosbox-x-v2026.12.01-ai
             repo: https://github.com/joncampbell123/dosbox-x.git
           - variant: plus
-            ref: claude/agent-video-capture
+            ref: claude/agent-register-writes
             repo: https://github.com/${{ github.repository_owner }}/dosbox-x.git
     steps:
       - uses: actions/checkout@v4

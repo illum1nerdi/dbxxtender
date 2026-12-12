@@ -84,6 +84,15 @@ class DosDebugServer:
                 self.start),
             "dos_registers": ("Read the CPU registers. pc_linear is the linear address of the next instruction.",
                               _schema({}), lambda a: self._t().registers()),
+            "dos_set_registers": (
+                "Write CPU registers while stopped, e.g. {\"eax\": 1, \"pc\": \"0x1234\"}. Names: eax-esp, eip, "
+                "eflags, cs, ds, es, fs, gs, ss, the parts ax-dx, al-dh, si, di, bp, sp, ip, and pc (an address "
+                "like dos_break takes: becomes EIP for the current or new CS). Values: integers or '0x' hex "
+                "strings. All or nothing. Needs a DOSBox-X build with agent register writes. Returns the "
+                "registers afterwards.",
+                _schema({"registers": {"type": "object", "additionalProperties": {"type": ["integer", "string"]}}},
+                        ["registers"]),
+                lambda a: self._t().set_registers(dict(a["registers"]))),
             "dos_read_memory": (
                 "Read guest memory as hex (up to 65536 bytes).",
                 _schema({"address": ADDRESS, "length": {"type": "integer"},
