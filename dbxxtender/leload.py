@@ -58,8 +58,14 @@ def _wait_stop(client: Any, session_id: str, op_id: str, timeout_s: float, what:
 
 def _flat_selector(client: Any, memory_address: Any, session_id: str, linear: int,
                    preferred: list[int]) -> int | None:
-    """A selector whose base is 0 and whose limit covers `linear`, found by reading through it."""
-    want = client.read_memory(session_id, memory_address.linear(linear), 16).data
+    """A selector whose base is 0 and whose limit covers `linear`, found by reading through it.
+
+    Matching the bytes at `linear` alone is not enough: an extender keeps other copies of the
+    program's code (its file buffer), and a selector based so that the copy lands at offset
+    `linear` would match too, leaving the breakpoint on the copy. So the interrupt vector table
+    and BIOS data area (offsets 0 and 0x400) must read the same as well."""
+    probes = [(0, 64), (0x400, 64), (linear, 16)]
+    want = [client.read_memory(session_id, memory_address.linear(at), size).data for at, size in probes]
     regs = client.get_registers(session_id)
     current = [_h(regs.segments[name]) for name in ("cs", "ds", "es", "ss", "fs", "gs")]
     seen: set[int] = set()
@@ -68,7 +74,8 @@ def _flat_selector(client: Any, memory_address: Any, session_id: str, linear: in
             continue
         seen.add(selector)
         try:
-            got = client.read_memory(session_id, memory_address.segmented(selector, linear), 16).data
+            got = [client.read_memory(session_id, memory_address.segmented(selector, at), size).data
+                   for at, size in probes]
         except Exception:  # noqa: BLE001 - invalid selector or beyond its limit
             continue
         if got == want:

@@ -71,6 +71,9 @@ jobs:
       - name: Key spec test (offline)
         run: python3 tests/input/test_input.py
 
+      - name: LE entry selector probe test (offline)
+        run: python3 tests/le/test_selector.py
+
       - name: LE program test (object map, gdb with static addresses)
         run: python3 tests/le/test_le.py .dosbox-x
 
@@ -202,6 +205,9 @@ jobs:
 
       - name: Key spec test (offline)
         run: python tests/input/test_input.py
+
+      - name: LE entry selector probe test (offline)
+        run: python tests/le/test_selector.py
 
       - name: LE program test (object map, gdb with static addresses)
         run: python tests/le/test_le.py .dosbox-x
