@@ -28,6 +28,11 @@ core=normal
 cycles={cycles}
 [dos]
 ems={ems}
+[video]
+# Otherwise each frame's per-scanline draw events exist only when the host renderer takes the frame,
+# so the set of pending emulator events, and with it the instruction at which an interrupt raised
+# inside a software INT is taken, depends on host timing: runs from one saved state then differ.
+scanline render on demand=true
 """
 
 

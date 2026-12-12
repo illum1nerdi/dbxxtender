@@ -68,4 +68,11 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
   Stepping into a BIOS callback (e.g. INT 1Ah) can hang the agent: don't `dos_step` through INTs in tests.
 - `Target.run` waits in 2-second slices: one agent `execution.wait` longer than the client's request
   timeout drops the connection and leaves the program running.
+- `scripts/package_dosbox.py` packs a Linux build (stripped executable, agent client, licence, source note and
+  source archive); `.github/workflows/dosbox-build.yml` publishes the stock and the `INPUT_REF` builds to the
+  release `dosbox-x-linux`; `scripts/get_dosbox.py` downloads and checks one. `python3 tests/dist/test_dist.py [<tree>]`
+  (keep the workflow's refs equal to `DOSBOX_REF`/`INPUT_REF`; the test checks it).
+- The README guide is client-neutral: any MCP client or the CLI. Don't make it specific to one AI product.
+- The launcher sets `[video] scanline render on demand=true`: otherwise per-scanline draw events exist only when the
+  host renderer takes a frame, and runs from one state stop repeating.
 - `ROADMAP.md` is the plan; update its tables when an item lands.

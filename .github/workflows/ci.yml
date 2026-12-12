@@ -80,6 +80,12 @@ jobs:
       - name: Launcher retry test (offline)
         run: python3 tests/launcher/test_retry.py
 
+      - name: README agent guide test (offline)
+        run: python3 tests/docs/test_readme.py
+
+      - name: Prebuilt DOSBox-X archives (pack this build, unpack it, smoke test the copy)
+        run: python3 tests/dist/test_dist.py .dosbox-x
+
       - name: LE entry selector probe test (offline)
         run: python3 tests/le/test_selector.py
 
@@ -247,6 +253,9 @@ jobs:
 
       - name: Launcher retry test (offline)
         run: python tests/launcher/test_retry.py
+
+      - name: README agent guide test (offline)
+        run: python tests/docs/test_readme.py
 
       - name: LE entry selector probe test (offline)
         run: python tests/le/test_selector.py

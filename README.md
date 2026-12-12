@@ -23,7 +23,7 @@ it; it drives a stock upstream build. What it adds:
 | --- | --- | --- |
 | Headless build script + smoke test, run in CI | Proves a stock build can be driven end to end by a script | done |
 | GDB remote-protocol adapter | Lets Ghidra's debugger (or `gdb`) attach to a running DOS program, including 32-bit protected-mode code (DOS4GW and similar) | done (tested with gdb; Ghidra not yet tested) |
-| MCP server | Lets Claude Code and other agents call the debugger as tools | done |
+| MCP server | Lets any MCP-capable AI agent call the debugger as tools | done |
 | State tooling | RAM snapshots (live, from gdb, or from DOSBox-X `.sav` files) and layout-aware diffs | done; framebuffer capture planned |
 | Symbols and traces | Ghidra symbol exports and Watcom maps; executed-address traces with call edges and per-function coverage, marked back in Ghidra | done |
 | Keyboard and mouse input | Scripted key presses and mouse events in emulated time, so a program reaches the same states on every run | done; needs a DOSBox-X build with the agent's `input.keyboard` and `input.mouse` (proposed upstream) |
@@ -58,6 +58,227 @@ What comes next is in [ROADMAP.md](ROADMAP.md).
   `mingw-w64-x86_64-gdb` works; point the test at it with the `GDB` environment variable if it is
   not on `PATH`.
 - About 1 GB of disk for the DOSBox-X build, and around 12 minutes to compile it on 4 cores.
+
+## Quick start: a prompt for your AI coding session
+
+Paste this into an AI coding agent that has a shell (in a cloud sandbox, a container, or on your
+own Linux machine) to have it set dbxxtender up and start using it. Replace `OWNER` with this
+repository's owner.
+
+```text
+You can debug DOS executables headlessly with dbxxtender (https://github.com/OWNER/dbxxtender,
+MIT). It drives a DOSBox-X build that has the JSON-RPC debugger agent; no display is needed.
+
+Setup (Linux x86-64; needs git, Python 3.10+ and nasm):
+1. Clone https://github.com/OWNER/dbxxtender and work from that folder. It is plain Python with
+   no packages to install: run it as `python3 -m dbxxtender ...`.
+2. Get a DOSBox-X build with the agent methods proposed upstream (keyboard and mouse input,
+   save states, interrupt breakpoints, screen capture):
+   - quickest: `python3 scripts/get_dosbox.py .dosbox-x-plus --variant plus` downloads a
+     prebuilt one (it needs the runtime libraries listed at the top of that script);
+   - or build it, about 12 minutes:
+     `scripts/build_dosbox.sh .dosbox-x-plus claude/agent-video-capture https://github.com/OWNER/dosbox-x.git`
+     (build dependencies: the apt list in .github/workflows/ci.yml).
+   Check it with `tests/smoke/run.sh .dosbox-x-plus`.
+3. Register the MCP server (stdio) with your MCP client, with the dbxxtender folder as working
+   directory: `python3 -m dbxxtender mcp --dosbox-tree /abs/path/.dosbox-x-plus`. If you have no
+   MCP client, use the same functions through the CLI (`python3 -m dbxxtender --help`).
+
+What you get: dos_* MCP tools for breakpoints, stepping, registers and memory, snapshots and
+diffs, symbols, traces and coverage, DOS/DPMI call logs, sampling and run-until-condition,
+keyboard and mouse input, save/load state, record/replay and screenshots. There is also a GDB
+remote-protocol adapter (`python3 -m dbxxtender gdb`, with `--le` for DOS/4GW-style LE programs
+so addresses match Ghidra's LE loader) and a plain CLI for scripts.
+
+For repeatable runs: fixed cycles (not max), start from a saved state, and queue input with the
+input tools; `python3 -m dbxxtender record` / `replay` check that a run repeats exactly.
+Read the README section "Guide: DOSBox-X plus an AI agent" for details and troubleshooting.
+```
+
+## Guide: DOSBox-X plus an AI agent
+
+This walks through the whole setup: build DOSBox-X, hand the debugger to an AI agent and let the
+agent work on a DOS program by itself. Any agent that speaks the Model Context Protocol (MCP) can
+use it, whichever model or client runs it; agents without MCP can drive the same functions through
+the command line or the Python API (section 9). Nothing needs a window
+or a person at the keyboard. Every step is the same on Linux and Windows unless a step says
+otherwise; use `python` in place of `python3` on Windows.
+
+### Step 1: pick and build a DOSBox-X
+
+There are two builds to choose from:
+
+| Build | Command | What the agent can do with it |
+| --- | --- | --- |
+| Stock `-ai` release (pinned tag) | `scripts/build_dosbox.sh .dosbox-x` (Windows: `scripts\build_dosbox.ps1 -Dest .dosbox-x`) | Start, stop, step, breakpoints, watchpoints, memory and registers, snapshots and diffs, traces, sampling, state dumps, gdb/Ghidra |
+| Branch with the agent methods proposed upstream | `scripts/build_dosbox.sh .dosbox-x-plus claude/agent-video-capture https://github.com/OWNER/dosbox-x.git` (OWNER: this repository's owner, as in `INPUT_REPO` in `.github/workflows/ci.yml`) | All of the above, plus keyboard and mouse input, save/load state and record/replay, DOS and DPMI call logs, screen capture, and PMODE/W programs |
+
+The second build is what CI tests the extra features against. It is built and tested on Linux only
+so far. On Windows, use the stock build until a DOSBox-X release includes these methods, or run
+the Linux build under WSL.
+
+A build takes about 12 minutes on 4 cores. On Linux x86-64 you can download both builds instead
+(see "Unattended runs" below). Check the build with the smoke test:
+
+```sh
+tests/smoke/run.sh .dosbox-x            # Windows: python tests/smoke/smoke.py .dosbox-x
+```
+
+### Step 2: put the program in a folder
+
+The folder becomes drive C: inside DOSBox-X, so put the `.EXE`/`.COM` file (and whatever files it
+loads) in one folder, for example `./runtime`. Use 8.3 file names. If you have symbols for the
+program, put them next to it:
+
+- a Watcom linker map (`.MAP`) works as it is;
+- from Ghidra, run `ghidra_scripts/ExportSymbols.java` to write a plain `address name [size]` file
+  (section 3 shows the command).
+
+dbxxtender never copies or uploads the program; it only reads it from that folder.
+
+### Step 3: register the MCP server with the agent
+
+The MCP server speaks MCP over stdio and uses the Python standard library only. Every MCP client
+starts it with the same command line:
+
+```sh
+python3 -m dbxxtender mcp --dosbox-tree /abs/path/.dosbox-x-plus
+```
+
+run with dbxxtender's folder as the working directory (or on `PYTHONPATH`). Most clients take it as
+a JSON entry like this one; the file and the top-level key (`mcpServers`, `servers`, ...) depend on
+the client, so check its MCP documentation:
+
+```json
+{
+  "mcpServers": {
+    "dbxxtender": {
+      "command": "python3",
+      "args": ["-m", "dbxxtender", "mcp", "--dosbox-tree", "/abs/path/.dosbox-x-plus"],
+      "cwd": "/abs/path/dbxxtender"
+    }
+  }
+}
+```
+
+Clients with a command for it take the same command line; for example
+`<client> mcp add dbxxtender -- python3 -m dbxxtender mcp --dosbox-tree /abs/path/.dosbox-x-plus`
+in clients that have an `mcp add` command. On Windows, give the full path to `python.exe` and the
+Windows path of the build folder. Restart the agent, and it lists the `dos_*` tools (section 8 has
+the full table).
+
+### Step 4: tell the agent what to do
+
+Each `dos_start` launches a fresh headless DOSBox-X with the program stopped at its first
+instruction. It runs one program at a time; `dos_stop` ends it. A good first prompt names the
+folder, the program and what kind of program it is:
+
+> Use the dbxxtender tools. The program is `GAME.EXE` in `/abs/path/runtime`; it is a 32-bit
+> DOS/4GW (LE) program, symbols are in `game.sym`. Start it at its entry point, then find which
+> function writes the player's health at 0x2a4c0 and show me the code path.
+
+What to pass to `dos_start`:
+
+- `le: true` for 32-bit LE programs (DOS/4GW, DOS/32A, PMODE/W). Addresses inside the program
+  are then the static ones Ghidra shows, and the program stops at its LE entry point.
+- `mz: true` for real-mode `.EXE` files, for the same static addresses as Ghidra's MZ loader.
+- `symbols` for a symbol file, so addresses can be names like `main+0x10`.
+
+Things an agent can then do by itself, with the tool that does it:
+
+| Task | Tools |
+| --- | --- |
+| Find who writes a value | `dos_watch` on the address, `dos_run`, `dos_registers` at the stop |
+| Stop at a function and look around | `dos_break` (address or symbol), `dos_run`, `dos_read_memory`, `dos_step` |
+| Wait for a game state | `dos_run_until` with a condition such as `level == 3` over watched values |
+| See which code ran | `dos_trace` (coverage per function, call edges; JSON for Ghidra's MarkCoverage.java) |
+| See what the program asks DOS for | `dos_calls` (INT 21h and DPMI calls with registers and results) |
+| Compare memory before and after | `dos_snapshot` twice, then `dos_diff` (with a layout file to name fields) |
+| Check the screen | `dos_screenshot` (PNG, text rows in text modes) |
+| Press keys, move the mouse | `dos_keys` (`'enter wait:500 "hello"'`), `dos_mouse` (`'move:40,-16 click'`) |
+| Go back to a known point | `dos_save_state`, then `dos_load_state` as often as needed |
+| Compare an original with a rebuild | `dos_dump_state` in both (one spec file), then `dos_compare_state` |
+
+### Step 5: make runs repeatable
+
+Two runs of a DOS program only behave the same if everything they read is the same. For results
+you can compare from one run to the next:
+
+- Use fixed cycles. `cycles=max` depends on how fast the host is.
+- Start from a saved state, not from the DOS prompt. How long DOSBox-X sits at the prompt changes
+  the timer phase.
+- Send input with `dos_keys`/`dos_mouse` (or `--keys`/`--mouse`). They are queued in emulated
+  time, so they land at the same moment every run.
+- For a run you want to keep, `python3 -m dbxxtender record` saves the state, the input, the
+  cycles and the instruction count. `replay` then checks that a fresh DOSBox-X ends with the same
+  registers and RAM (section 7b).
+
+### Step 6: when something goes wrong
+
+- **Breakpoints skip or steps run too far.** The program must run on the normal CPU core. The
+  launcher sets `core=normal`; keep that setting if you write your own config.
+- **An LE program never reaches its entry point.** The program may not be an LE file: an LE
+  program has the letters `LE` at the file offset stored at 0x3C. PMODE/W programs need the build
+  with the upstream branches.
+- **A tool says the build lacks a method** (input, state, calls, screenshot). You are on the stock
+  build; use the build with the upstream branches.
+- **Stepping hangs inside a BIOS interrupt.** This is an agent bug that happens when stepping into
+  INT 1Ah and similar BIOS calls. Put a breakpoint after the INT and use `dos_run` instead.
+- **Everything else:** each tool error says why it failed, so an agent can usually correct itself.
+  When DOSBox-X itself fails to start, the error names its log file (`dosbox.log` in the launcher's
+  scratch folder).
+
+## Unattended runs (CI, containers, cloud agent sessions)
+
+Nothing in dbxxtender needs a display, a terminal or a person: DOSBox-X runs headless and every
+function is a CLI command, an MCP tool or a Python call. So it works the same on a CI runner, in a
+container, or in a hosted agent session that has a shell (any AI coding agent running in a cloud
+sandbox). What such a machine needs is Python 3.10+, git, and a DOSBox-X build.
+
+**Getting DOSBox-X without building it.** The workflow `.github/workflows/dosbox-build.yml`
+publishes both builds from Step 1, for Linux x86-64 (built on Ubuntu 24.04), as assets of this
+repository's release `dosbox-x-linux`, with the DOSBox-X source of each next to it (GPL-2.0).
+`scripts/get_dosbox.py` downloads one, checks its SHA-256 and unpacks it (a few seconds instead of
+about 12 minutes):
+
+```sh
+python3 scripts/get_dosbox.py .dosbox-x                     # the stock -ai release
+python3 scripts/get_dosbox.py .dosbox-x-plus --variant plus  # with the methods proposed upstream
+```
+
+It finds the release from the checkout's `origin`; give `--repo OWNER/NAME` for a copy without
+one. The build needs its runtime libraries (the list is at the top of `scripts/get_dosbox.py`).
+Building with `scripts/build_dosbox.sh` works too, and is the way on other systems.
+
+**A setup script** for a fresh Ubuntu 24.04 machine or container, run once before the agent starts
+(the network has to reach github.com and the Ubuntu package mirrors):
+
+```sh
+set -e
+sudo apt-get update -qq
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git python3 nasm \
+  libsdl2-2.0-0 libsdl2-net-2.0-0 libpng16-16t64 libpcap0.8t64 libfreetype6 libslirp0 \
+  libxkbfile1 libncurses6 libasound2t64 libxrandr2
+git clone https://github.com/OWNER/dbxxtender.git ~/dbxxtender      # OWNER: this repository's owner
+cd ~/dbxxtender
+python3 scripts/get_dosbox.py .dosbox-x-plus --variant plus
+tests/smoke/run.sh .dosbox-x-plus                                   # optional check, ~20 s
+```
+
+Then register the MCP server as in Step 3 (with `--dosbox-tree ~/dbxxtender/.dosbox-x-plus`), or
+call the CLI directly. Put the DOS program in a folder the session can read; dbxxtender never
+uploads it anywhere.
+
+**Tips for unattended runs:**
+
+- One DOSBox-X instance per session. Each `dos_start` or CLI command starts its own, so several
+  agents or jobs can run side by side on one machine.
+- Running tools give up after a time limit (`timeout_ms` in the MCP tools, `--timeout` on the
+  long-running CLI commands), so a program that never reaches its breakpoint can't hold the job.
+  Put an overall limit on the job as well (for example `timeout 600 python3 -m dbxxtender ...`).
+- Results that should compare across runs need fixed cycles and a saved start state (Step 5).
+- Exit codes are meaningful: the tests and `replay` return non-zero on a mismatch, so a CI step can
+  gate on them.
 
 ## Usage
 
@@ -267,7 +488,7 @@ analyzeHeadless <project> <name> -process GAME.EXE -noanalysis \
 From Python: `dbxxtender.trace.record(target, instructions, ranges)` returns the counts, call edges
 and stop reason; `Trace.save()` and `trace.load()` write and read the JSON.
 
-### 4a. Capture the screen
+### 5a. Capture the screen
 
 `screenshot` captures what the program is showing: graphics as a PNG, and text-mode screens also
 as text. It rebuilds the picture from the VGA registers, the DAC palette and video memory, as the
@@ -285,7 +506,7 @@ MCP: `dos_screenshot` (mode, size, colours used, text rows, optional PNG). Pytho
 programs' screens can be compared pixel by pixel or palette entry by palette entry. Split screens,
 horizontal panning and SVGA linear modes are not handled yet.
 
-### 5a. Log DOS and DPMI calls
+### 5b. Log DOS and DPMI calls
 
 `calls` runs a program and logs every DOS (INT 21h) and DPMI (INT 31h) call it makes, or any other
 software interrupt you name: where it was called from, the registers going in, the function's name,
@@ -404,12 +625,7 @@ it in a fresh DOSBox-X and exits 1, listing what differs, if the machine does no
 ### 8. Let an AI agent debug through MCP
 
 `python3 -m dbxxtender mcp --dosbox-tree .dosbox-x` serves MCP tools on stdin/stdout (standard
-library only, no extra packages). To add it to Claude Code:
-
-```sh
-claude mcp add dbxxtender -- python3 -m dbxxtender mcp --dosbox-tree /abs/path/.dosbox-x
-```
-
+library only, no extra packages), for any MCP client; Step 3 of the guide shows how to register it
 (run from the repo folder, or set `PYTHONPATH` to it). One program runs at a time:
 
 | Tool | What it does |
@@ -425,6 +641,10 @@ claude mcp add dbxxtender -- python3 -m dbxxtender mcp --dosbox-tree /abs/path/.
 | `dos_sample` | Record watched values every N instructions, at an address, or on a timer; optional `until` and TSV `path` |
 | `dos_run_until` | Run until a condition over watched values holds; stops at the instruction that made it true |
 | `dos_dump_state` / `dos_compare_state` | Write a state dump from a spec file where the program stands; compare two dumps |
+| `dos_calls` | Log DOS (INT 21h) and DPMI (INT 31h) calls, or other interrupts: caller, registers, function name, result (build with the upstream branches) |
+| `dos_screenshot` | Capture the screen: mode, size, colours, text rows; optional PNG `path` (build with the upstream branches) |
+| `dos_keys` / `dos_mouse` | Queue keyboard or mouse input in emulated time from a spec string (build with the upstream branches) |
+| `dos_save_state` / `dos_load_state` | Save the whole machine to a `.sav` in the program's folder and load it back (build with the upstream branches) |
 | `dos_symbol` | Look up a symbol's address, or the symbol at an address |
 | `dos_stop` | End the program and DOSBox-X |
 

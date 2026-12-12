@@ -57,6 +57,7 @@ class FakeAgent:
         for i in range(0, len(self.ram), 4):
             self.ram[i:i + 4] = i.to_bytes(4, "little")   # every address holds distinct bytes
         self.pending, self.events, self.breakpoint = 0, [], None
+        self.irq_while_stopped = False   # registers read while stopped show an interrupt handler
 
     def _linear(self, cs: int, eip: int) -> int:
         return (BASES[cs] if cs in BASES else cs * 16) + eip
@@ -111,6 +112,8 @@ class FakeAgent:
 
     def get_registers(self, sid: str) -> SimpleNamespace:
         cs, eip, _ = self.program[self.pc % len(self.program)]
+        if self.irq_while_stopped:   # as DOSBox-X releases whose stopped debugger takes a pending IRQ
+            cs, eip = UNKNOWN, 0x0010
         return SimpleNamespace(segments={"cs": f"0x{cs:04X}"}, instruction_pointer=f"0x{eip:08X}")
 
 
@@ -142,9 +145,10 @@ INTERRUPTED = [
 
 
 def run(chunk: int, total: int, ranges=None, symbols=None, breakpoint=None,
-        program=None) -> tuple[trace.Trace, FakeAgent]:
+        program=None, irq_while_stopped=False) -> tuple[trace.Trace, FakeAgent]:
     agent = FakeAgent(program or PROGRAM, limit=8)
     agent.breakpoint = breakpoint
+    agent.irq_while_stopped = irq_while_stopped
     target = Target(agent, "s", FakeAddress, pm_cs_base=0x100000, symbols=symbols)
     return trace.record(target, total, ranges, chunk=chunk, keep_events=True), agent
 
@@ -168,6 +172,11 @@ def main() -> int:
           interrupted.counts.get(UNKNOWN * 16 + 0x10) == loops, str(dict(interrupted.counts)))
     check("a call edge survives an interrupt between the call and its target",
           interrupted.calls == {(0x101002, 0x101100): loops}, str(dict(interrupted.calls)))
+
+    moved, agent = run(chunk=8, total=len(PROGRAM) * loops, irq_while_stopped=True)
+    check("chunk ends are found by count when CS:EIP moved into a handler while stopped",
+          agent.pc == len(PROGRAM) * loops and moved.counts[0x101100] == loops
+          and moved.calls[(0x101002, 0x101100)] == loops, f"pc={agent.pc} {dict(moved.counts)}")
 
     result, _ = run(chunk=8, total=70, ranges=[(0x101100, 0x101200)])
     check("ranges keep only addresses inside them", set(result.counts) == {0x101100, 0x101106},

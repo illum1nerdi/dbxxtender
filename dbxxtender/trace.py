@@ -215,7 +215,12 @@ def record(target: Any, instructions: int, ranges: list[tuple[int, int]] | None 
         client.stop_trace(sid)
         regs = client.get_registers(sid)
         here = (as_int(regs.segments["cs"]), as_int(regs.instruction_pointer))
-        if events and (as_int(events[-1].address.segment), as_int(events[-1].address.offset)) == here:
+        if len(events) > want:
+            # The window ran out: its last event is the instruction the CPU stopped at, not yet run.
+            # Decided by the count, not by comparing with CS:EIP, because a DOSBox-X whose stopped
+            # debugger takes a pending interrupt has already moved CS:EIP into the handler.
+            events.pop()
+        elif events and (as_int(events[-1].address.segment), as_int(events[-1].address.offset)) == here:
             events.pop()
         for event in events:
             selector, offset = as_int(event.address.segment), as_int(event.address.offset)

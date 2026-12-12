@@ -32,6 +32,7 @@ requests to `joncampbell123/dosbox-x` branch `main-ai` so dbxxtender keeps runni
 | PMODE/W programs: single-instance LE entry run (stop at the extender's file close), used whenever the build has interrupt breakpoints | PR #17 |
 | DOS and DPMI call log (`calls`, `dos_calls`): caller, registers, function names and results, real and protected mode, on agent interrupt breakpoints (proposed upstream) | PR #16 |
 | Record and replay: `record`/`replay` (state + input + fixed cycles + instruction count, checked by registers and RAM), `dos_save_state`/`dos_load_state`, on the agent's `state.save`/`state.load` (proposed upstream) | PR #15 |
+| Guide for using DOSBox-X with any MCP-capable AI agent; prebuilt Linux DOSBox-X archives for unattended machines (`scripts/get_dosbox.py`, `dosbox-build` workflow) | PR #19 |
 
 ## Phase 1: observe the original program
 
@@ -93,7 +94,9 @@ Snapshots, diffs and the MCP server are done (see above).
 | Scripted keyboard input (`input.keyboard`) | Reach program states without a person (phase 3) | branch ready, PR to open |
 | Scripted mouse input (`input.mouse`) | The same for mouse-driven programs | branch ready, PR to open (stacked on keyboard) |
 | Save state and load state as agent methods (`state.save`, `state.load`), RTC kept in save states | `debugger.execute_command` allows only HELP, CPU and PIC, so `SAVESTATE` is unreachable; record/replay | branch ready, PR to open (stacked on mouse) |
-| C: mount at the first `session.start` | Occasionally fails with "Configured C drive mount did not become active" on CI runners although the shell is ready; the launcher retries | not started |
+| Start targets only once the DOS shell waits at its prompt | `session.start` counted the shell as ready before it had finished starting up; now and then MOUNT ran nested in the start-up and DOSBox-X aborted ("something is messing with the memory", about 1 start in 40). Probably also the cause of the occasional "Configured C drive mount did not become active" (the launcher still retries that) | branch ready, PR to open (on the video-capture branch) |
+| Headless debugger: no interrupts while stopped | A pending IRQ was taken while stopped and the machine resumed behind the agent's back, so the handler ran outside trace and step counts, depending on host timing | branch ready, PR to open (on the video-capture branch) |
+| Keep the VGA frame-rate time base in save states | It was left out, so after a load the vertical retraces moved by up to 0.1 ms depending on the session, which moved where pending interrupts were taken: replays from one state differed by a few instructions in about 1 process in 5 | branch ready, PR to open (on the video-capture branch) |
 | Stepping into a BIOS callback | `execution.step` into INT 1Ah (a callback) times out and the agent stops answering | not started |
 | Interrupt breakpoints (`breakpoints.create` kind `interrupt`, optional AH/AL) | DOS and DPMI call logs: stop before `INT n` with the caller's registers, in any CPU mode | branch ready, PR to open (stacked on save state) |
 | Execution breakpoints by linear address | Today they need CS:offset, so the adapter assumes the CS base in protected mode | not started |
