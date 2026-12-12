@@ -59,6 +59,42 @@ What comes next is in [ROADMAP.md](ROADMAP.md).
   not on `PATH`.
 - About 1 GB of disk for the DOSBox-X build, and around 12 minutes to compile it on 4 cores.
 
+## Quick start: a prompt for your AI coding session
+
+Paste this into an AI coding agent that has a shell (in a cloud sandbox, a container, or on your
+own Linux machine) to have it set dbxxtender up and start using it. Replace `OWNER` with this
+repository's owner.
+
+```text
+You can debug DOS executables headlessly with dbxxtender (https://github.com/OWNER/dbxxtender,
+MIT). It drives a DOSBox-X build that has the JSON-RPC debugger agent; no display is needed.
+
+Setup (Linux x86-64; needs git, Python 3.10+ and nasm):
+1. Clone https://github.com/OWNER/dbxxtender and work from that folder. It is plain Python with
+   no packages to install: run it as `python3 -m dbxxtender ...`.
+2. Get a DOSBox-X build with the agent methods proposed upstream (keyboard and mouse input,
+   save states, interrupt breakpoints, screen capture):
+   - quickest: `python3 scripts/get_dosbox.py .dosbox-x-plus --variant plus` downloads a
+     prebuilt one (it needs the runtime libraries listed at the top of that script);
+   - or build it, about 12 minutes:
+     `scripts/build_dosbox.sh .dosbox-x-plus claude/agent-video-capture https://github.com/OWNER/dosbox-x.git`
+     (build dependencies: the apt list in .github/workflows/ci.yml).
+   Check it with `tests/smoke/run.sh .dosbox-x-plus`.
+3. Register the MCP server (stdio) with your MCP client, with the dbxxtender folder as working
+   directory: `python3 -m dbxxtender mcp --dosbox-tree /abs/path/.dosbox-x-plus`. If you have no
+   MCP client, use the same functions through the CLI (`python3 -m dbxxtender --help`).
+
+What you get: dos_* MCP tools for breakpoints, stepping, registers and memory, snapshots and
+diffs, symbols, traces and coverage, DOS/DPMI call logs, sampling and run-until-condition,
+keyboard and mouse input, save/load state, record/replay and screenshots. There is also a GDB
+remote-protocol adapter (`python3 -m dbxxtender gdb`, with `--le` for DOS/4GW-style LE programs
+so addresses match Ghidra's LE loader) and a plain CLI for scripts.
+
+For repeatable runs: fixed cycles (not max), start from a saved state, and queue input with the
+input tools; `python3 -m dbxxtender record` / `replay` check that a run repeats exactly.
+Read the README section "Guide: DOSBox-X plus an AI agent" for details and troubleshooting.
+```
+
 ## Guide: DOSBox-X plus an AI agent
 
 This walks through the whole setup: build DOSBox-X, hand the debugger to an AI agent and let the
