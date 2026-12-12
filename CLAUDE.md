@@ -5,8 +5,8 @@ socket, headless debugger) for AI agents and Ghidra. Not a fork: never vendor or
 Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `main-ai`.
 
 - **Every change needs a reproducible test that runs with no person watching** and is wired into
-  `.github/workflows/ci.yml`. Test programs are assembled from source in `tests/` (nasm), never game
-  binaries.
+  `.github/workflows/ci.yml`. Test programs are built from source in `tests/` (nasm, or Open Watcom
+  for the LE program: `scripts/get_watcom.py`, `tests/programs/build_le.py`), never game binaries.
 - **Never commit commercial program data** (games or any other software): no executables, assets,
   save states, memory dumps or traces of them.
 - **Keep the repo general-purpose**: never name the owner, the owner's other projects or specific
@@ -23,7 +23,10 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
   blocks, so agent steps and breakpoints skip instructions in protected mode.
 - `dbxxtender/launcher.py` starts DOSBox-X headless; `dbxxtender/gdbstub.py` is the GDB server
   (linear addresses, eip reported linear). Tests: `tests/smoke/run.sh <tree>`,
-  `python3 tests/gdb/test_gdb.py <tree>`, `python3 tests/snapshot/test_snapshot.py <tree>`, `python3 tests/mcp/test_mcp.py <tree>`.
+  `python3 tests/gdb/test_gdb.py <tree>`, `python3 tests/snapshot/test_snapshot.py <tree>`, `python3 tests/mcp/test_mcp.py <tree>`, `python3 tests/le/test_le.py <tree>`.
+- `dbxxtender/le.py` parses LE files and locates their objects in RAM; `dbxxtender/leload.py` runs an LE
+  program to its entry point (scout run in one DOSBox-X instance, real run in a fresh one: stopping a
+  session inside an extender can crash the emulator).
 - `dbxxtender/target.py` wraps one session in linear addresses; `dbxxtender/mcp_server.py` is the
   stdio MCP server built on it (stdlib only).
 - `dbxxtender/snapshot.py`: RAM snapshots (.dbxsnap, or DOSBox-X .sav) and layout-aware diffs.

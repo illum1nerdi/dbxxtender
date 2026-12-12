@@ -110,7 +110,8 @@ or detaches. Then, in gdb:
 ```
 
 In Ghidra, use the Debugger's GDB connector with a remote target at the same address, i386
-(32-bit) architecture. This route has not been tested with Ghidra yet.
+(32-bit) architecture. For LE programs, add `--le` (below) so addresses match Ghidra's listing.
+This route has not been tested with Ghidra itself yet.
 
 How the adapter presents the guest:
 
@@ -125,6 +126,32 @@ How the adapter presents the guest:
 | CPU core | The launcher sets `core=normal`: the dynamic core runs whole blocks, so steps and breakpoints would skip instructions in protected mode |
 
 `-v` logs every protocol packet.
+
+#### LE programs (DOS/4GW and similar extenders): static addresses
+
+Static tools place an LE program's objects at the relocation base addresses in its object table
+(Ghidra's LE loaders do this, so code usually starts at `0x10000`). The extender loads each object
+somewhere else at run time, and can move the code and data objects by different amounts. With
+`--le` the adapter works this out and translates, so gdb (and Ghidra) use the same addresses as the
+static listing:
+
+```sh
+python3 -m dbxxtender gdb --dosbox-tree .dosbox-x --dir ./runtime --program PROG.EXE --le
+```
+
+1. A scouting run lets the program go, pauses it now and then, and finds every object in RAM by
+   matching the file's pages while ignoring the bytes the fixups rewrite. It also learns the
+   program's code selector.
+2. A second, fresh DOSBox-X instance starts the program again, watches one relocated byte to catch
+   the extender in protected mode right after it loaded the code, and runs to the LE entry point.
+   Loading is deterministic for one configuration, and the map is checked again at the entry.
+
+The adapter prints the map (`object 1: static 0x00010000 ... -> runtime 0x0015e000 (delta +0x14e000)`)
+and `monitor objects` shows it from gdb. Inside the objects, `break`, `watch`, `x` and `$pc` all use
+static addresses; outside them addresses stay linear. `--le FILE` reads the object table from
+another copy of the executable. The test program, `tests/programs/le32.c`, is built with
+[Open Watcom](https://github.com/open-watcom/open-watcom-v2) (`python3 scripts/get_watcom.py`
+fetches it) and runs under the DOS/4GW-compatible extender DOSBox-X provides.
 
 ### 4. Snapshot RAM and diff it
 

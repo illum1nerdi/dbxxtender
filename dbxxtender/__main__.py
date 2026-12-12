@@ -21,17 +21,31 @@ from . import snapshot
 
 
 def cmd_gdb(args: argparse.Namespace) -> int:
-    with HeadlessDosbox(Path(args.dosbox_tree), Path(args.dir), cycles=args.cycles,
-                        memsize_mb=args.memsize) as box:
+    def make_box() -> HeadlessDosbox:
+        return HeadlessDosbox(Path(args.dosbox_tree), Path(args.dir), cycles=args.cycles, memsize_mb=args.memsize)
+
+    pm_cs_base, object_map = args.pm_cs_base, None
+    if args.le is not None:
+        from .leload import run_to_entry  # noqa: PLC0415
+
+        le_path = Path(args.le) if args.le else Path(args.dir) / args.program
+        box, stop = run_to_entry(make_box, args.program, args.arguments, str(le_path),
+                                 memory_size=args.memsize * 1024 * 1024)
+        session, pm_cs_base, object_map = stop.session, stop.code_base, stop.object_map
+        for line in object_map.describe().splitlines():
+            print(f"dbxxtender: {line}", flush=True)
+    else:
+        box = make_box().start()
         session = box.client.start(args.program, args.arguments)
+    with box:
         server_socket = listen(args.host, args.port)
         port = server_socket.getsockname()[1]
         print(f"dbxxtender: {args.program} stopped at entry; gdb remote on {args.host}:{port}", flush=True)
         try:
             conn, peer = server_socket.accept()
             logging.getLogger("dbxxtender.gdb").info("gdb connected from %s", peer)
-            stub = GdbServer(box.client, session.id, box.agent.MemoryAddress, pm_cs_base=args.pm_cs_base,
-                             memory_size=args.memsize * 1024 * 1024)
+            stub = GdbServer(box.client, session.id, box.agent.MemoryAddress, pm_cs_base=pm_cs_base,
+                             memory_size=args.memsize * 1024 * 1024, object_map=object_map)
             with conn:
                 stub.serve(conn)
         finally:
@@ -72,6 +86,10 @@ def main(argv: list[str] | None = None) -> int:
     gdb.add_argument("--port", type=int, default=1234, help="TCP port (0 picks a free one)")
     gdb.add_argument("--pm-cs-base", type=lambda v: int(v, 0), default=0,
                      help="linear base of the protected-mode code segment (default 0, flat model)")
+    gdb.add_argument("--le", nargs="?", const="", default=None, metavar="FILE",
+                     help="the program is an LE executable (DOS/4GW style): run to its LE entry point and "
+                          "speak the static addresses of its objects, as Ghidra shows them. FILE defaults "
+                          "to the program itself")
     gdb.add_argument("--cycles", default="max", help="DOSBox-X cycles setting (default max)")
     gdb.add_argument("--memsize", type=int, default=16, help="guest RAM in MB (default 16)")
     gdb.set_defaults(func=cmd_gdb)

@@ -19,16 +19,16 @@ requests to `joncampbell123/dosbox-x` branch `main-ai` so dbxxtender keeps runni
 | RAM snapshots, `.sav` loading, layout-aware diff, gdb `monitor snapshot` | PR #3 |
 | MCP server (stdio): start, registers, memory, step, run, breakpoints, watchpoints, snapshot, diff | PR #4 |
 | Windows: named-pipe transport in the launcher, MSBuild script for the agent build, Windows CI job | PR #5 |
+| LE object map: locate relocated objects in RAM, run to the LE entry point, gdb uses static addresses (`--le`) | PR #6 |
 
 ## Phase 1: observe the original program
 
 Snapshots, diffs and the MCP server are done (see above).
 
-1. **Ghidra attach** *(in progress; local setup)*. Connect Ghidra's GDB debugger to the adapter with the program
-   loaded in Ghidra, and document the steps. The open problem is address mapping for programs that a
-   DOS extender relocates: Ghidra's loaders place LE/LX objects at static addresses, while DOS/4GW and
-   similar extenders load them elsewhere at run time. The adapter needs a module map (or a Ghidra
-   rebase script) that finds the runtime object bases and translates.
+1. **Ghidra attach** *(in progress)*. Done: `gdb --le` finds where a DOS extender put each LE
+   object and speaks the static addresses Ghidra's LE loaders use, tested with real gdb on an
+   Open Watcom-built program. Next: a headless Ghidra test in CI that imports the same program
+   with an LE loader and checks that its addresses and the adapter's agree.
 2. **Symbols**: load symbol tables exported from Ghidra (or plain name/address lists) so
    breakpoints, stop reports, traces and snapshot diffs use function and data names.
 

@@ -135,7 +135,7 @@ class HeadlessDosbox:
             self._log.close()
 
     def __enter__(self) -> "HeadlessDosbox":
-        return self.start()
+        return self if self.process is not None else self.start()
 
     def __exit__(self, *exc: object) -> None:
         self.close()
