@@ -34,9 +34,22 @@ class Snapshot:
     cpu_mode: str | None = None
     source: str = ""
     excluded: list[tuple[int, int]] = field(default_factory=list)  # [start, end) not captured
+    objects: list[list[int]] = field(default_factory=list)  # LE object map: [object, static, runtime, size]
 
     def read(self, address: int, length: int) -> bytes:
         return self.memory[address:address + length]
+
+    def to_static(self, address: int) -> int:
+        for _obj, static, runtime, size in self.objects:
+            if runtime <= address < runtime + size:
+                return address - runtime + static
+        return address
+
+    def to_runtime(self, address: int) -> int:
+        for _obj, static, runtime, size in self.objects:
+            if static <= address < static + size:
+                return address - static + runtime
+        return address
 
     def captured(self, address: int) -> bool:
         return address < len(self.memory) and not any(s <= address < e for s, e in self.excluded)
@@ -45,7 +58,7 @@ class Snapshot:
         path = Path(path)
         meta = {"format": "dbxsnap", "version": 1, "registers": self.registers, "cpu_mode": self.cpu_mode,
                 "source": self.source, "memory_size": len(self.memory),
-                "excluded": [list(r) for r in self.excluded]}
+                "excluded": [list(r) for r in self.excluded], "objects": self.objects}
         with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
             zf.writestr("meta.json", json.dumps(meta, indent=1))
             zf.writestr("ram.bin", self.memory)
@@ -100,7 +113,8 @@ def load(path: str | Path) -> Snapshot:
         if "meta.json" in names and "ram.bin" in names:
             meta = json.loads(zf.read("meta.json"))
             return Snapshot(zf.read("ram.bin"), meta.get("registers", {}), meta.get("cpu_mode"),
-                            meta.get("source", str(path)), [tuple(r) for r in meta.get("excluded", [])])
+                            meta.get("source", str(path)), [tuple(r) for r in meta.get("excluded", [])],
+                            [list(o) for o in meta.get("objects", [])])
         if "Memory" in names and "Memory_Size" in names:
             return _load_dosbox_sav(zf, path)
     raise ValueError(f"{path} is neither a .dbxsnap snapshot nor a DOSBox-X save state")
@@ -190,12 +204,16 @@ class Diff:
     fields: list[FieldChange]
     ranges: list[tuple[int, int]]  # changed [start, end) not covered by a layout field
     changed_bytes: int
+    range_symbols: list[str | None] = field(default_factory=list)  # symbol at each range start
 
     def to_json(self) -> dict[str, Any]:
         return {
             "registers": {k: list(v) for k, v in self.registers.items()},
             "fields": [vars(c) for c in self.fields],
-            "ranges": [{"start": f"0x{s:x}", "end": f"0x{e:x}", "length": e - s} for s, e in self.ranges],
+            "ranges": [{"start": f"0x{s:x}", "end": f"0x{e:x}", "length": e - s,
+                        **({"symbol": self.range_symbols[i]} if i < len(self.range_symbols)
+                           and self.range_symbols[i] else {})}
+                       for i, (s, e) in enumerate(self.ranges)],
             "changed_bytes": self.changed_bytes,
         }
 
@@ -205,9 +223,11 @@ class Diff:
             lines.append(f"reg {name}: {old} -> {new}")
         for change in self.fields:
             lines.append(f"{change.name} @0x{change.address:x}: {change.old} -> {change.new}")
-        for start, end in self.ranges[:max_ranges]:
+        for i, (start, end) in enumerate(self.ranges[:max_ranges]):
             span = min(end - start, 16)
-            lines.append(f"0x{start:08x}..0x{end:08x} ({end - start} bytes): "
+            name = self.range_symbols[i] if i < len(self.range_symbols) else None
+            lines.append(f"0x{start:08x}..0x{end:08x} ({end - start} bytes)"
+                         + (f" [{name}]" if name else "") + ": "
                          f"{a.read(start, span).hex()} -> {b.read(start, span).hex()}"
                          + (" ..." if end - start > span else ""))
         if len(self.ranges) > max_ranges:
@@ -235,7 +255,10 @@ def changed_ranges(a: bytes, b: bytes, start: int = 0, end: int | None = None,
 
 
 def diff(a: Snapshot, b: Snapshot, layout: list[Field] | None = None, base: int = 0,
-         start: int = 0, end: int | None = None) -> Diff:
+         start: int = 0, end: int | None = None, symbols: Any = None) -> Diff:
+    """Memory addresses in the result are linear. With `symbols` (dbxxtender.symbols.SymbolTable,
+    in static addresses), each changed range is named; an LE object map saved in snapshot `b`
+    translates linear to static first."""
     registers = {k: (a.registers.get(k), b.registers.get(k))
                  for k in sorted(set(a.registers) | set(b.registers))
                  if a.registers.get(k) != b.registers.get(k)}
@@ -256,4 +279,7 @@ def diff(a: Snapshot, b: Snapshot, layout: list[Field] | None = None, base: int 
     for s, e in ranges:
         if not any(cs <= s and e <= ce for cs, ce in covered):
             uncovered.append((s, e))
-    return Diff(registers, fields, uncovered, changed)
+    names: list[str | None] = []
+    if symbols is not None:
+        names = [symbols.describe(b.to_static(s)) for s, _ in uncovered]
+    return Diff(registers, fields, uncovered, changed, names)

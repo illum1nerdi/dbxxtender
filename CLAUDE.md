@@ -31,4 +31,6 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
 - `dbxxtender/target.py` wraps one session in linear addresses; `dbxxtender/mcp_server.py` is the
   stdio MCP server built on it (stdlib only).
 - `dbxxtender/snapshot.py`: RAM snapshots (.dbxsnap, or DOSBox-X .sav) and layout-aware diffs.
+- `dbxxtender/symbols.py`: symbol tables (plain files from `ghidra_scripts/ExportSymbols.java`, Watcom
+  maps); `python3 tests/symbols/test_symbols.py` needs no emulator.
 - `ROADMAP.md` is the plan; update its tables when an item lands.

@@ -56,6 +56,9 @@ jobs:
         if: steps.watcom.outputs.cache-hit != 'true'
         run: python3 scripts/get_watcom.py .watcom
 
+      - name: Symbol table test
+        run: python3 tests/symbols/test_symbols.py
+
       - name: LE program test (object map, gdb with static addresses)
         run: python3 tests/le/test_le.py .dosbox-x
 
@@ -133,6 +136,9 @@ jobs:
       - name: Fetch Open Watcom
         if: steps.watcom.outputs.cache-hit != 'true'
         run: python scripts/get_watcom.py .watcom
+
+      - name: Symbol table test
+        run: python tests/symbols/test_symbols.py
 
       - name: LE program test (object map, gdb with static addresses)
         run: python tests/le/test_le.py .dosbox-x

@@ -6,8 +6,10 @@ Speaks newline-delimited JSON-RPC 2.0 on stdin/stdout (the MCP stdio transport) 
 Python standard library. One DOS program at a time: `dos_start` launches DOSBox-X headless and
 stops the program at its entry point; the other tools act on it; `dos_stop` ends it.
 
-All addresses are linear and accept integers or hex strings ("0x1234"). Values come back as
-integers in JSON.
+Addresses accept integers, hex strings ("0x1234") or, once a symbol file is loaded, symbol names
+("tick", "tick+0x5"). They are linear, except that for an LE program started with `le: true`
+addresses inside its objects are the static ones Ghidra shows. Values come back as integers in
+JSON; `pc_symbol`, `watch_symbol` and diff range `symbol` name what a symbol file knows.
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import snapshot
+from . import symbols as symbolmod
 from .launcher import HeadlessDosbox
 from .target import Target
 
@@ -33,7 +36,8 @@ def _int(value: Any) -> int:
     return int(str(value), 0)
 
 
-ADDRESS = {"type": ["integer", "string"], "description": "linear address, integer or hex string like 0x1A2B"}
+ADDRESS = {"type": ["integer", "string"],
+           "description": "address: integer, hex string like 0x1A2B, or a symbol name like main or main+0x10"}
 
 
 def _schema(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -57,6 +61,12 @@ class DosDebugServer:
                     "memsize_mb": {"type": "integer", "description": "guest RAM in MB (default 16)"},
                     "pm_cs_base": {**ADDRESS, "description": "linear base of the protected-mode code "
                                    "segment (default 0, flat model)"},
+                    "le": {"type": "boolean", "description": "the program is an LE (DOS/4GW-style) "
+                           "executable: run to its LE entry point and use the static addresses of its "
+                           "objects, as Ghidra shows them (takes a few seconds longer)"},
+                    "symbols": {"type": "string", "description": "symbol file: '<hex address> <name> "
+                                "[size]' lines (ghidra_scripts/ExportSymbols.java writes these) or an "
+                                "Open Watcom .map for an LE program"},
                 }, ["dir", "program"]),
                 self.start),
             "dos_registers": ("Read the CPU registers. pc_linear is the linear address of the next instruction.",
@@ -91,8 +101,13 @@ class DosDebugServer:
                 "Diff two snapshots (.dbxsnap or DOSBox-X .sav). A layout file names fields at offsets "
                 "from base: one 'name offset type [count]' per line, types u8 s8 u16 s16 u32 s32 f32 bytes:N.",
                 _schema({"a": {"type": "string"}, "b": {"type": "string"}, "layout": {"type": "string"},
-                         "base": ADDRESS, "max_ranges": {"type": "integer"}}, ["a", "b"]),
+                         "base": ADDRESS, "max_ranges": {"type": "integer"},
+                         "symbols": {"type": "string", "description": "symbol file to name changed "
+                                     "ranges (default: the one given to dos_start)"}}, ["a", "b"]),
                 self.diff),
+            "dos_symbol": (
+                "Look up a symbol name (returns its address) or an address (returns the symbol and offset).",
+                _schema({"query": ADDRESS}, ["query"]), self.symbol),
             "dos_stop": ("End the program and shut DOSBox-X down.", _schema({}), self.stop),
         }
 
@@ -106,19 +121,47 @@ class DosDebugServer:
     def start(self, a: dict[str, Any]) -> Any:
         self.stop({})
         self.memsize_mb = int(a.get("memsize_mb", 16))
-        self.box = HeadlessDosbox(self.dosbox_tree, Path(a["dir"]), memsize_mb=self.memsize_mb).start()
-        session = self.box.client.start(a["program"], list(a.get("arguments", [])))
-        self.target = Target(self.box.client, session.id, self.box.agent.MemoryAddress,
-                             _int(a.get("pm_cs_base", 0)))
-        return {"stopped_at": "entry", "registers": self.target.registers()}
+        program, arguments = a["program"], list(a.get("arguments", []))
+        exe = Path(a["dir"]) / program
+        table = symbolmod.load(a["symbols"], exe if a.get("le") else None) if a.get("symbols") else None
+
+        def make_box() -> HeadlessDosbox:
+            return HeadlessDosbox(self.dosbox_tree, Path(a["dir"]), memsize_mb=self.memsize_mb)
+
+        if a.get("le"):
+            from .leload import run_to_entry  # noqa: PLC0415
+
+            self.box, stop = run_to_entry(make_box, program, arguments, str(exe),
+                                          memory_size=self.memsize_mb * 1024 * 1024)
+            self.target = Target(self.box.client, stop.session.id, self.box.agent.MemoryAddress,
+                                 stop.code_base, object_map=stop.object_map, symbols=table)
+        else:
+            self.box = make_box().start()
+            session = self.box.client.start(program, arguments)
+            self.target = Target(self.box.client, session.id, self.box.agent.MemoryAddress,
+                                 _int(a.get("pm_cs_base", 0)), symbols=table)
+        result: dict[str, Any] = {"stopped_at": "entry", "registers": self.target.registers()}
+        if self.target.object_map:
+            result["objects"] = [vars(p) for p in self.target.object_map.placements]
+        if table is not None:
+            result["symbols_loaded"] = len(table)
+        return result
+
+    def symbol(self, a: dict[str, Any]) -> Any:
+        t = self._t()
+        if t.symbols is None:
+            raise RuntimeError("no symbol file loaded: pass symbols to dos_start")
+        address = t.resolve(a["query"])
+        return {"address": address, "symbol": t.name(address)}
 
     def read_memory(self, a: dict[str, Any]) -> Any:
-        data = self._t().read(_int(a["address"]), int(a["length"]), a.get("space", "linear"))
-        return {"address": _int(a["address"]), "hex": data.hex()}
+        t = self._t()
+        data = t.read(a["address"], int(a["length"]), a.get("space", "linear"))
+        return {"address": t.resolve(a["address"]), "hex": data.hex()}
 
     def write_memory(self, a: dict[str, Any]) -> Any:
         data = bytes.fromhex(a["hex"])
-        self._t().write(_int(a["address"]), data)
+        self._t().write(a["address"], data)
         return {"written": len(data)}
 
     def step(self, a: dict[str, Any]) -> Any:
@@ -132,10 +175,10 @@ class DosDebugServer:
         return stop
 
     def add_break(self, a: dict[str, Any]) -> Any:
-        return {"id": self._t().add_breakpoint(_int(a["address"]), bool(a.get("once", False)))}
+        return {"id": self._t().add_breakpoint(a["address"], bool(a.get("once", False)))}
 
     def add_watch(self, a: dict[str, Any]) -> Any:
-        return {"ids": self._t().add_watch(_int(a["address"]), int(a.get("length", 4)))}
+        return {"ids": self._t().add_watch(a["address"], int(a.get("length", 4)))}
 
     def delete_break(self, a: dict[str, Any]) -> Any:
         self._t().delete_breakpoint(a["id"])
@@ -144,14 +187,20 @@ class DosDebugServer:
     def take_snapshot(self, a: dict[str, Any]) -> Any:
         t = self._t()
         snap = snapshot.take(t.client, t.session_id, t.memory_address, self.memsize_mb * 1024 * 1024,
-                             source=f"MCP dos_snapshot at pc 0x{t.registers()['pc_linear']:x}")
+                             source=f"MCP dos_snapshot at pc 0x{t.registers()['pc']:x}")
+        if t.object_map:
+            snap.objects = [[p.object, p.static, p.runtime, p.size] for p in t.object_map.placements]
         path = snap.save(a["path"])
         return {"path": str(path), "bytes": len(snap.memory), "excluded": snap.excluded}
 
     def diff(self, a: dict[str, Any]) -> Any:
         first, second = snapshot.load(a["a"]), snapshot.load(a["b"])
         layout = snapshot.load_layout(a["layout"]) if a.get("layout") else None
-        result = snapshot.diff(first, second, layout, _int(a.get("base", 0)))
+        table = (symbolmod.load(a["symbols"]) if a.get("symbols")
+                 else self.target.symbols if self.target is not None else None)
+        base = second.to_runtime(table.resolve(a["base"])) if table is not None and "base" in a \
+            else _int(a.get("base", 0))
+        result = snapshot.diff(first, second, layout, base, symbols=table)
         out = result.to_json()
         limit = int(a.get("max_ranges", 50))
         if len(out["ranges"]) > limit:

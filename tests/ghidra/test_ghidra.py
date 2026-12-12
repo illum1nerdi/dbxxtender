@@ -26,7 +26,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests" / "programs"))
 from build_le import build  # noqa: E402
-from dbxxtender import le  # noqa: E402
+from dbxxtender import le, symbols  # noqa: E402
 
 TREE = Path(sys.argv[1]).resolve()
 GHIDRA = Path(sys.argv[2]).resolve()
@@ -39,14 +39,15 @@ def check(name: str, ok: bool, detail: str = "") -> None:
         failures.append(name)
 
 
-def run_ghidra(exe: Path, work: Path, addresses: list[int]) -> str:
+def run_ghidra(exe: Path, work: Path, addresses: list[int], symbol_file: Path) -> str:
     project = work / "ghidra-project"
     project.mkdir()
     headless = GHIDRA / "support" / ("analyzeHeadless.bat" if os.name == "nt" else "analyzeHeadless")
     result = subprocess.run(
         [str(headless), str(project), "dbxx", "-import", str(exe), "-loader", "LeLoader",
-         "-scriptPath", str(Path(__file__).parent), "-postScript", "DumpLayout.java",
-         *[f"{a:x}" for a in addresses], "-deleteProject"],
+         "-scriptPath", f"{Path(__file__).parent};{REPO / 'ghidra_scripts'}",
+         "-postScript", "DumpLayout.java", *[f"{a:x}" for a in addresses],
+         "-postScript", "ExportSymbols.java", str(symbol_file), "-deleteProject"],
         capture_output=True, text=True, timeout=900)
     output = result.stdout + result.stderr
     lines = [line for line in output.splitlines() if "DBXX " in line]
@@ -118,21 +119,31 @@ def mask_window(image: le.LeFile, address: int) -> bytearray:
 def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="dbxx-ghidra-"))
     runtime = work / "runtime"
-    symbols = build(runtime)
+    syms = build(runtime)
     exe = runtime / "LE32.EXE"
     image = le.parse(exe)
-    addresses = [symbols["entry"], symbols["tick_"], symbols["main_"], symbols["_marker"]]
+    addresses = [syms["entry"], syms["tick_"], syms["main_"], syms["_marker"]]
 
-    ghidra = run_ghidra(exe, work, addresses)
+    symbol_file = work / "ghidra.sym"
+    ghidra = run_ghidra(exe, work, addresses, symbol_file)
     blocks = {m.group(1): int(m.group(2), 16) for m in re.finditer(r"DBXX BLOCK (\S+) ([0-9a-f]+) ", ghidra)}
     for obj in image.objects:
         name = f".object{obj.index}"
         check(f"Ghidra places {name} at its relocation base", blocks.get(name) == obj.base,
               f"{blocks.get(name, 0):#x} vs {obj.base:#x}")
     funcs = dict(re.findall(r"DBXX FUNC ([0-9a-f]+) (\S+)", ghidra))
-    check("Ghidra finds a function at the LE entry point", funcs.get(f"{symbols['entry']:x}", "-") != "-")
-    check("Ghidra finds tick() at its static address", funcs.get(f"{symbols['tick_']:x}", "-") != "-")
+    check("Ghidra finds a function at the LE entry point", funcs.get(f"{syms['entry']:x}", "-") != "-")
+    check("Ghidra finds tick() at its static address", funcs.get(f"{syms['tick_']:x}", "-") != "-")
     ghidra_bytes = {int(a, 16): bytes.fromhex(h) for a, h in re.findall(r"DBXX BYTES ([0-9a-f]+) ([0-9a-f]{32})", ghidra)}
+
+    exported = symbols.load(symbol_file) if symbol_file.exists() else symbols.SymbolTable()
+    check("ExportSymbols.java writes a symbol file dbxxtender loads", len(exported) > 0, str(len(exported)))
+    if len(exported):
+        check("exported symbols name the entry point", exported.describe(addr_entry := addresses[0]) is not None,
+              str(exported.describe(addr_entry)))
+        tick_name = exported.describe(addresses[1])
+        check("exported symbols name tick() and resolve back", tick_name is not None
+              and exported.resolve(tick_name) == addresses[1], str(tick_name))
 
     gdb_out, object_map = run_gdb(runtime, work, addresses)
     check("adapter reports the object map", len(object_map.placements) == len(image.objects))
