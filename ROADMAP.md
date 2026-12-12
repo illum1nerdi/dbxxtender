@@ -20,15 +20,15 @@ requests to `joncampbell123/dosbox-x` branch `main-ai` so dbxxtender keeps runni
 | MCP server (stdio): start, registers, memory, step, run, breakpoints, watchpoints, snapshot, diff | PR #4 |
 | Windows: named-pipe transport in the launcher, MSBuild script for the agent build, Windows CI job | PR #5 |
 | LE object map: locate relocated objects in RAM, run to the LE entry point, gdb uses static addresses (`--le`) | PR #6 |
+| Headless Ghidra (12.1.3 + ghidra-lx-loader) imports the LE test program; its layout and bytes agree with the adapter | PR #7 |
 
 ## Phase 1: observe the original program
 
 Snapshots, diffs and the MCP server are done (see above).
 
-1. **Ghidra attach** *(in progress)*. Done: `gdb --le` finds where a DOS extender put each LE
-   object and speaks the static addresses Ghidra's LE loaders use, tested with real gdb on an
-   Open Watcom-built program. Next: a headless Ghidra test in CI that imports the same program
-   with an LE loader and checks that its addresses and the adapter's agree.
+1. **Ghidra attach**: done. `gdb --le` speaks the static addresses Ghidra's LE loader uses, and CI
+   checks headless Ghidra's import against the adapter. Not exercised automatically: Ghidra's
+   interactive Debugger connector (a GUI); it talks plain GDB remote protocol, which real gdb covers.
 2. **Symbols**: load symbol tables exported from Ghidra (or plain name/address lists) so
    breakpoints, stop reports, traces and snapshot diffs use function and data names.
 

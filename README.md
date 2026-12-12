@@ -111,7 +111,8 @@ or detaches. Then, in gdb:
 
 In Ghidra, use the Debugger's GDB connector with a remote target at the same address, i386
 (32-bit) architecture. For LE programs, add `--le` (below) so addresses match Ghidra's listing.
-This route has not been tested with Ghidra itself yet.
+CI checks that headless Ghidra's import of an LE program and the adapter agree byte for byte
+(`tests/ghidra/test_ghidra.py`); the interactive Debugger connector itself is not exercised.
 
 How the adapter presents the guest:
 
@@ -152,6 +153,14 @@ static addresses; outside them addresses stay linear. `--le FILE` reads the obje
 another copy of the executable. The test program, `tests/programs/le32.c`, is built with
 [Open Watcom](https://github.com/open-watcom/open-watcom-v2) (`python3 scripts/get_watcom.py`
 fetches it) and runs under the DOS/4GW-compatible extender DOSBox-X provides.
+
+`tests/ghidra/test_ghidra.py` imports the same program into Ghidra headless with the LE loader
+from [ghidra-lx-loader](https://github.com/yetmorecode/ghidra-lx-loader) (`python3
+scripts/get_ghidra.py` downloads Ghidra 12.1.3 and builds the loader into it; needs Java 21). A
+Ghidra script reports the memory blocks, the functions found and the bytes at the entry point,
+`tick()`, `main()` and a data word. gdb reads the same static addresses through `--le`. The
+bytes must match, and at fixup sites the value Ghidra relocated to the static bases must map to
+the value the extender relocated, through the adapter's object map.
 
 ### 4. Snapshot RAM and diff it
 
