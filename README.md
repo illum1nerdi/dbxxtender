@@ -25,7 +25,7 @@ it; it drives a stock upstream build. What it adds:
 | GDB remote-protocol adapter | Lets Ghidra's debugger (or `gdb`) attach to a running DOS program, including 32-bit protected-mode code (DOS4GW and similar) | done (tested with gdb; Ghidra not yet tested) |
 | MCP server | Lets Claude Code and other agents call the debugger as tools | done |
 | State tooling | RAM snapshots (live, from gdb, or from DOSBox-X `.sav` files) and layout-aware diffs | done; framebuffer capture planned |
-| Symbols and traces | Load Ghidra symbol exports; filtered, structured instruction traces | planned |
+| Symbols and traces | Ghidra symbol exports and Watcom maps; executed-address traces with call edges and per-function coverage, marked back in Ghidra | done |
 
 It is meant for any DOS program: typical uses are checking a decompilation or a ground-up rebuild
 against the original `.exe`, finding which code writes a piece of state, and capturing program state
@@ -215,7 +215,39 @@ Types are `u8`, `s8`, `u16`, `s16`, `u32`, `s32`, `f32` and `bytes:N`; a count m
 then reports `health @0x1a2b40: 100 (0x0064) -> 87 (0x0057)`, and lists only the changed bytes that
 no field covers as raw ranges. From Python: `dbxxtender.snapshot.take()`, `load()` and `diff()`.
 
-### 5. Let an AI agent debug through MCP
+### 5. Trace execution and mark coverage in Ghidra
+
+`trace` runs a program for a number of instructions and records every executed address, how often
+it ran, and the call edges between them (a `call` and the instruction after it). It uses the agent's
+CPU trace, a window at a time (the agent's `max_trace_events`, 10000 by default), and keeps only
+addresses and counts, so millions of instructions fit in a small JSON file instead of a CPU log.
+
+```sh
+python3 -m dbxxtender trace --dosbox-tree .dosbox-x --dir ./runtime --program GAME.EXE --le \
+    --symbols game.sym --start main --instructions 2000000 --range 0x10000:0x80000 --out trace.json
+```
+
+`--start` runs to an address or symbol first; `--range` (repeatable, `START:END` or
+`START+LENGTH`, names allowed) keeps only addresses inside it; `--events` also writes every address
+in order. With `--le`, addresses are static, as Ghidra shows them. With symbols, the file has a
+`functions` list (executions and distinct instructions per symbol) and named call edges. Events in
+code whose segment base can't be worked out (rare, usually an extender's own 16-bit code) are
+counted under `unresolved` as `SEL:OFFSET`. A breakpoint or program exit ends the window early.
+
+To see the coverage in Ghidra, run `ghidra_scripts/MarkCoverage.java` on the trace: each executed
+function gets a "dbxxtender coverage" bookmark with its covered and total instruction counts, the
+executed instructions get a background colour in the GUI, and a report of every function (covered
+or not) is printed and optionally written to a file:
+
+```sh
+analyzeHeadless <project> <name> -process GAME.EXE -noanalysis \
+    -scriptPath /path/to/dbxxtender/ghidra_scripts -postScript MarkCoverage.java trace.json coverage.txt
+```
+
+From Python: `dbxxtender.trace.record(target, instructions, ranges)` returns the counts, call edges
+and stop reason; `Trace.save()` and `trace.load()` write and read the JSON.
+
+### 6. Let an AI agent debug through MCP
 
 `python3 -m dbxxtender mcp --dosbox-tree .dosbox-x` serves MCP tools on stdin/stdout (standard
 library only, no extra packages). To add it to Claude Code:
@@ -235,6 +267,7 @@ claude mcp add dbxxtender -- python3 -m dbxxtender mcp --dosbox-tree /abs/path/.
 | `dos_run` | Continue until a breakpoint, watchpoint or exit; pause after `timeout_ms` |
 | `dos_break` / `dos_watch` / `dos_breakpoints` / `dos_delete_breakpoint` | Execution breakpoints and value-change watchpoints by linear address |
 | `dos_snapshot` / `dos_diff` | Save RAM and registers; diff two snapshots or `.sav` files with an optional layout; changed ranges are named from the symbol file |
+| `dos_trace` | Record `instructions` instructions: per-function coverage, hottest addresses and call edges; optional `ranges` and a JSON `path` for MarkCoverage.java |
 | `dos_symbol` | Look up a symbol's address, or the symbol at an address |
 | `dos_stop` | End the program and DOSBox-X |
 
@@ -242,7 +275,7 @@ Addresses accept integers, hex strings or, with a symbol file, names like `main`
 With `le: true`, addresses inside an LE program's objects are its static ones (see `--le` above).
 Errors come back as tool errors with the reason, so the agent can correct itself.
 
-### 6. Drive DOSBox-X from your own script
+### 7. Drive DOSBox-X from your own script
 
 Scripts can also talk to the agent directly. `dbxxtender/launcher.py` starts DOSBox-X headless and
 returns the agent client that ships in the DOSBox-X tree (`.dosbox-x/client/python/dosbox_agent`):
@@ -264,14 +297,23 @@ program must be an 8.3 DOS file name inside the `C:` folder; one session runs pe
 ## Tests and CI
 
 Every change comes with a test that runs headless with no person watching.
-`.github/workflows/ci.yml` builds the pinned DOSBox-X release (cached between runs) and runs the
-smoke, GDB adapter, snapshot and MCP tests on every push to main and every pull request, on both Ubuntu and
-Windows. The GDB test assembles
-`tests/programs/pm32.asm`, a small program that switches to 32-bit flat protected mode by itself,
-and drives it with real gdb: breakpoint, memory reads, `monitor snapshot`, `stepi`, a hardware
-watchpoint, Ctrl-C. The MCP test speaks the protocol over stdio and runs every
-tool against the same program. The snapshot test diffs two snapshots one loop iteration apart against a layout,
-and parses a synthetic DOSBox-X `.sav`.
+`.github/workflows/ci.yml` builds the pinned DOSBox-X release (cached between runs) and runs every
+test below on each push to main and each pull request, on both Ubuntu and Windows:
+
+- **Smoke**: a tiny real-mode program, driven end to end through the agent.
+- **GDB adapter**: `tests/programs/pm32.asm` switches to 32-bit flat protected mode by itself; real
+  gdb sets a breakpoint, reads memory, takes `monitor snapshot`, single-steps, uses a hardware
+  watchpoint and interrupts with Ctrl-C.
+- **Snapshots**: two snapshots one loop iteration apart, diffed against a layout; a synthetic `.sav`.
+- **MCP**: speaks the protocol over stdio and runs every tool against the same program.
+- **Symbols** and **trace recorder**: offline tests (the second against a fake agent: chunking,
+  segment bases, ranges, call edges).
+- **LE program**: `tests/programs/le32.c`, built with Open Watcom and run under DOSBox-X's DOS/4GW;
+  object location, gdb on static addresses, symbols from the linker map, a 25000-instruction trace
+  with coverage and call edges, and the MCP tools by name.
+- **Ghidra**: headless Ghidra with the LE loader imports the same program; its layout and bytes must
+  agree with the adapter, exported symbols must load, and MarkCoverage.java must mark a recorded
+  trace's functions.
 
 ## Game data
 

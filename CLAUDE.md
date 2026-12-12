@@ -23,7 +23,7 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
   blocks, so agent steps and breakpoints skip instructions in protected mode.
 - `dbxxtender/launcher.py` starts DOSBox-X headless; `dbxxtender/gdbstub.py` is the GDB server
   (linear addresses, eip reported linear). Tests: `tests/smoke/run.sh <tree>`,
-  `python3 tests/gdb/test_gdb.py <tree>`, `python3 tests/snapshot/test_snapshot.py <tree>`, `python3 tests/mcp/test_mcp.py <tree>`, `python3 tests/le/test_le.py <tree>`,
+  `python3 tests/gdb/test_gdb.py <tree>`, `python3 tests/snapshot/test_snapshot.py <tree>`, `python3 tests/mcp/test_mcp.py <tree>`, `python3 tests/le/test_le.py <tree>` (includes traces),
   `python3 tests/ghidra/test_ghidra.py <tree> <ghidra dir>` (`scripts/get_ghidra.py` fetches Ghidra and builds the LE loader; Java 21).
 - `dbxxtender/le.py` parses LE files and locates their objects in RAM; `dbxxtender/leload.py` runs an LE
   program to its entry point (scout run in one DOSBox-X instance, real run in a fresh one: stopping a
@@ -33,4 +33,7 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
 - `dbxxtender/snapshot.py`: RAM snapshots (.dbxsnap, or DOSBox-X .sav) and layout-aware diffs.
 - `dbxxtender/symbols.py`: symbol tables (plain files from `ghidra_scripts/ExportSymbols.java`, Watcom
   maps); `python3 tests/symbols/test_symbols.py` needs no emulator.
+- `dbxxtender/trace.py`: traces and coverage from agent `trace.*` (chunks of `max_trace_events`; the
+  agent records the instruction it stops at without running it, so that last event is dropped);
+  `ghidra_scripts/MarkCoverage.java` marks coverage; `python3 tests/trace/test_trace.py` needs no emulator.
 - `ROADMAP.md` is the plan; update its tables when an item lands.

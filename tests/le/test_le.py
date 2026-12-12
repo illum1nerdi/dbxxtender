@@ -1,5 +1,6 @@
 """LE (DOS/4GW-style) program test: object table parsing, object location, gdb speaking the
-program's static addresses, and symbols (from the linker map) in gdb and the MCP tools.
+program's static addresses, symbols (from the linker map) in gdb and the MCP tools, and traces
+(coverage and call edges) from the command line and the MCP server.
 
 Usage: python3 tests/le/test_le.py <dosbox-x tree>
 Needs Open Watcom ($WATCOM or .watcom, see scripts/get_watcom.py) to build the test program, and
@@ -147,6 +148,41 @@ def gdb_checks(runtime: Path, scratch: Path, symbols: dict[str, int]) -> None:
     check("monitor sym names an address", "<_counter+0x2>" in output)
 
 
+def trace_checks(runtime: Path, work: Path, symbols: dict[str, int]) -> None:
+    from dbxxtender import trace  # noqa: PLC0415
+
+    code = le.parse(runtime / "LE32.EXE").objects[0]
+    out = work / "trace.json"
+    # 25000 instructions in chunks of 10000: three agent traces stitched together.
+    result = subprocess.run(
+        [sys.executable, "-m", "dbxxtender", "trace", "--dosbox-tree", str(TREE), "--dir", str(runtime),
+         "--program", "LE32.EXE", "--le", "--symbols", str(runtime / "LE32.MAP"), "--start", "tick_",
+         "--instructions", "25000", "--chunk", "10000",
+         "--range", f"{code.base:#x}+{code.virtual_size:#x}", "--out", str(out)],
+        cwd=str(REPO), capture_output=True, text=True, timeout=600, env=dict(os.environ, PYTHONPATH=str(REPO)))
+    print(result.stdout + result.stderr, flush=True)
+    check("trace command succeeds", result.returncode == 0 and out.exists())
+    if not out.exists():
+        return
+    data = trace.load(out)
+    check("trace records every requested instruction across chunks", data["instructions"] == 25000,
+          str(data["instructions"]))
+    counts = {e["address"]: e["count"] for e in data["addresses"]}
+    check("trace starts at the --start address", symbols["tick_"] in counts)
+    check("every kept address is inside the range",
+          all(code.base <= a < code.base + code.virtual_size for a in counts), str(len(counts)))
+    functions = {f["name"]: f for f in data.get("functions", [])}
+    check("tick_ and main_ are covered", functions.get("tick_", {}).get("executions", 0) > 0
+          and functions.get("main_", {}).get("executions", 0) > 0, str(sorted(functions)))
+    check("the never-called function is not covered", "never_" not in functions)
+    calls = {(c.get("from_symbol", "").split("+")[0], c.get("to_symbol")): c["count"] for c in data["calls"]}
+    tick_calls = calls.get(("main_", "tick_"), 0)
+    check("call edge main_ -> tick_ is recorded", tick_calls > 0, str(list(calls)[:8]))
+    check("calls into tick_ match executions of its first instruction",
+          abs(tick_calls - counts.get(symbols["tick_"], 0)) <= 1,
+          f"{tick_calls} calls, {counts.get(symbols['tick_'], 0)} entries")
+
+
 def mcp_checks(runtime: Path, work: Path, symbols: dict[str, int]) -> None:
     sys.path.insert(0, str(REPO / "tests" / "mcp"))
     saved = sys.argv
@@ -189,6 +225,14 @@ def mcp_checks(runtime: Path, work: Path, symbols: dict[str, int]) -> None:
         ok, diff = client.call("dos_diff", a=str(first), b=str(second))
         named = [r.get("symbol") for r in diff.get("ranges", [])] if ok else []
         check("MCP: diff names the changed counter", any(n and n.startswith("_counter") for n in named), str(named))
+        for bp in client.call("dos_breakpoints")[1]:
+            client.call("dos_delete_breakpoint", id=bp["id"])
+        ok, traced = client.call("dos_trace", instructions=2000, ranges=["tick_:main_+0x40"],
+                                 path=str(work / "mcp-trace.json"))
+        names = {f["name"] for f in traced.get("functions", [])} if ok else set()
+        check("MCP: dos_trace reports covered functions by name", ok and traced["instructions"] == 2000
+              and "tick_" in names and "never_" not in names, str(traced)[:300])
+        check("MCP: dos_trace writes the JSON file", (work / "mcp-trace.json").exists())
         client.call("dos_stop")
     finally:
         client.close()
@@ -201,6 +245,7 @@ def main() -> int:
     print("symbols:", {k: hex(v) for k, v in symbols.items() if k in ("entry", "tick_", "main_", "_counter")})
     offline_checks(runtime / "LE32.EXE")
     gdb_checks(runtime, work, symbols)
+    trace_checks(runtime, work, symbols)
     mcp_checks(runtime, work, symbols)
     print("RESULT:", "OK" if not failures else "FAILED " + ", ".join(failures))
     return 0 if not failures else 1

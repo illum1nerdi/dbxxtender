@@ -22,6 +22,7 @@ requests to `joncampbell123/dosbox-x` branch `main-ai` so dbxxtender keeps runni
 | LE object map: locate relocated objects in RAM, run to the LE entry point, gdb uses static addresses (`--le`) | PR #6 |
 | Headless Ghidra (12.1.3 + ghidra-lx-loader) imports the LE test program; its layout and bytes agree with the adapter | PR #7 |
 | Symbols: Ghidra export script, Watcom maps, names in gdb, MCP and diffs | PR #8 |
+| Trace and coverage: executed addresses, call edges and per-function coverage to JSON (`trace`, `dos_trace`), MarkCoverage.java for Ghidra | PR #9 |
 
 ## Phase 1: observe the original program
 
@@ -32,14 +33,14 @@ Snapshots, diffs and the MCP server are done (see above).
    interactive Debugger connector (a GUI); it talks plain GDB remote protocol, which real gdb covers.
 2. **Symbols**: done. Plain `address name [size]` files (exported from Ghidra by
    `ghidra_scripts/ExportSymbols.java`) and Open Watcom maps name stop locations in gdb, take the
-   place of addresses in the MCP tools, and label snapshot diff ranges. Traces use them once item 3 lands.
+   place of addresses in the MCP tools, and label snapshot diff ranges and traces.
 
 ## Phase 2: compare an original against a rebuild or decompilation
 
-3. **Trace and coverage export**. Use the agent's `trace.*` methods to record executed addresses
-   and call edges over a window, filtered by address range, and write JSON plus a Ghidra script that
-   marks covered functions. Replaces multi-gigabyte `LOGCPU.TXT` captures. Follow-on: an INT 21h and
-   DPMI call log.
+3. **Trace and coverage export**: done. `trace` and `dos_trace` record executed addresses, counts
+   and call edges over a window (stitched from agent traces), filtered by address range, as JSON;
+   `ghidra_scripts/MarkCoverage.java` marks covered functions. Follow-on, not started: an INT 21h
+   and DPMI call log.
 4. **Sampling and wait-on-condition**. Sample a watch list (layout fields) every N instructions or
    per frame to TSV, and "run until expression" (for example, until `player.health < 50`).
 5. **Cross-program state comparison**. A documented dump format (layout-described structures) that

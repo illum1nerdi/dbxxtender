@@ -3,6 +3,8 @@
     python3 -m dbxxtender gdb --dosbox-tree .dosbox-x --dir ./runtime --program GAME.EXE [--port 1234]
     python3 -m dbxxtender mcp --dosbox-tree .dosbox-x            (MCP server on stdio)
     python3 -m dbxxtender diff A.dbxsnap B.sav [--layout fields.txt --base 0x123456] [--json]
+    python3 -m dbxxtender trace --dosbox-tree .dosbox-x --dir ./runtime --program GAME.EXE \
+        --instructions 1000000 --out trace.json [--le] [--symbols FILE] [--start ADDR] [--range A:B]
 
 Starts DOSBox-X headless, starts the program stopped at its entry point, and serves the GDB
 remote protocol on 127.0.0.1:<port> until gdb kills or detaches (or Ctrl-C here).
@@ -84,6 +86,52 @@ def cmd_diff(args: argparse.Namespace) -> int:
     return 0
 
 
+def _start_target(args: argparse.Namespace) -> tuple[HeadlessDosbox, "Target"]:
+    """Start the program stopped at its entry point (its LE entry point with --le)."""
+    from .target import Target  # noqa: PLC0415
+
+    def make_box() -> HeadlessDosbox:
+        return HeadlessDosbox(Path(args.dosbox_tree), Path(args.dir), cycles=args.cycles, memsize_mb=args.memsize)
+
+    exe = Path(args.dir) / args.program
+    table = None
+    if args.symbols:
+        from . import symbols  # noqa: PLC0415
+
+        table = symbols.load(args.symbols, exe if args.le else None)
+    if args.le:
+        from .leload import run_to_entry  # noqa: PLC0415
+
+        box, stop = run_to_entry(make_box, args.program, args.arguments, str(exe),
+                                 memory_size=args.memsize * 1024 * 1024)
+        return box, Target(box.client, stop.session.id, box.agent.MemoryAddress, stop.code_base,
+                           object_map=stop.object_map, symbols=table)
+    box = make_box().start()
+    session = box.client.start(args.program, args.arguments)
+    return box, Target(box.client, session.id, box.agent.MemoryAddress, args.pm_cs_base, symbols=table)
+
+
+def cmd_trace(args: argparse.Namespace) -> int:
+    from . import trace  # noqa: PLC0415
+
+    box, target = _start_target(args)
+    with box:
+        if args.start is not None:
+            target.add_breakpoint(args.start, once=True)
+            stop = target.run(args.timeout * 1000)
+            if stop.get("reason") != "breakpoint":
+                print(f"dbxxtender: did not reach {args.start}: {stop}", file=sys.stderr)
+                return 1
+        ranges = trace.parse_ranges(args.range, target.resolve)
+        result = trace.record(target, args.instructions, ranges, chunk=args.chunk,
+                              keep_events=args.events, timeout_ms=args.timeout * 1000)
+        result.save(args.out, target.symbols)
+    print(f"dbxxtender: {result.instructions} instructions, {len(result.counts)} distinct addresses, "
+          f"{len(result.calls)} call edges, {sum(result.unresolved.values())} unresolved; "
+          f"stopped: {result.stop.get('reason')}; wrote {args.out}", flush=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dbxxtender")
     parser.add_argument("-v", "--verbose", action="store_true", help="log every GDB packet")
@@ -124,6 +172,28 @@ def main(argv: list[str] | None = None) -> int:
     dif.add_argument("--symbols", metavar="FILE", help="name changed ranges from a symbol file")
     dif.add_argument("--le", metavar="EXE", help="LE executable, needed when --symbols is a Watcom map")
     dif.set_defaults(func=cmd_diff)
+
+    tr = sub.add_parser("trace", help="record executed addresses and call edges (coverage) to JSON")
+    tr.add_argument("--dosbox-tree", required=True, help="DOSBox-X source tree with src/dosbox-x built")
+    tr.add_argument("--dir", required=True, help="folder mounted as C: that holds the program")
+    tr.add_argument("--program", required=True, help="8.3 DOS file name to start, e.g. GAME.EXE")
+    tr.add_argument("arguments", nargs="*", help="arguments for the DOS program")
+    tr.add_argument("--le", action="store_true", help="LE executable: start at its LE entry point and "
+                    "record static addresses")
+    tr.add_argument("--symbols", metavar="FILE", help="symbol file: names addresses, calls and functions")
+    tr.add_argument("--pm-cs-base", type=lambda v: int(v, 0), default=0,
+                    help="linear base of the protected-mode code segment (default 0)")
+    tr.add_argument("--start", metavar="ADDR", help="run to this address (or symbol) before recording")
+    tr.add_argument("--instructions", type=int, required=True, help="how many instructions to record")
+    tr.add_argument("--chunk", type=int, help="instructions per agent trace (default: the agent's maximum)")
+    tr.add_argument("--range", action="append", default=[], metavar="START:END",
+                    help="only keep addresses in START:END or START+LENGTH (repeatable; symbols allowed)")
+    tr.add_argument("--events", action="store_true", help="also write every kept address in order")
+    tr.add_argument("--timeout", type=int, default=120, help="seconds to wait for each step (default 120)")
+    tr.add_argument("--out", required=True, help="JSON file to write")
+    tr.add_argument("--cycles", default="max", help="DOSBox-X cycles setting (default max)")
+    tr.add_argument("--memsize", type=int, default=16, help="guest RAM in MB (default 16)")
+    tr.set_defaults(func=cmd_trace)
 
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,

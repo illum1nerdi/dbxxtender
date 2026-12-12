@@ -10,6 +10,12 @@ void tick(void)
     counter++;
 }
 
+/* Never called: coverage tests check that it stays uncovered. */
+void never(void)
+{
+    counter = 0;
+}
+
 int main(void)
 {
     for (;;)
