@@ -87,3 +87,5 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
 - The launcher sets `[video] scanline render on demand=true`: otherwise per-scanline draw events exist only when the
   host renderer takes a frame, and runs from one state stop repeating.
 - `ROADMAP.md` is the plan; update its tables when an item lands.
+- Releases: `dbxxtender/__init__.py` `__version__` (printed by `--version`; `tests/docs/test_readme.py` checks it) and a
+  `vX.Y.Z` tag on main with a GitHub release. The extra agent methods are upstream PR joncampbell123/dosbox-x#6959.
