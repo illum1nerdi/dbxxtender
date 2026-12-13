@@ -93,19 +93,23 @@ Snapshots, diffs and the MCP server are done (see above).
 
 ## Upstream pull requests to DOSBox-X `main-ai`
 
+All the branch work below is in one combined pull request, [dosbox-x#6959](https://github.com/joncampbell123/dosbox-x/pull/6959) (branch
+`claude/agent-register-writes` of the owner's fork, which the `input` CI job and the `plus` build use).
+When it lands in a release, move the CI jobs and `get_dosbox.py`'s default to that tag.
+
 | Need | Why | Status |
 | --- | --- | --- |
-| Register writes in the agent (`state.set_registers`) | gdb `set $reg`, `jump`, and skipping code while testing; all or nothing, protected-mode selectors loaded through their descriptors | branch ready, PR to open (on the video-capture branch); used by `Target.set_registers`, the gdb adapter and `dos_set_registers` |
-| Scripted keyboard input (`input.keyboard`) | Reach program states without a person (phase 3) | branch ready, PR to open |
-| Scripted mouse input (`input.mouse`) | The same for mouse-driven programs | branch ready, PR to open (stacked on keyboard) |
-| Save state and load state as agent methods (`state.save`, `state.load`), RTC kept in save states | `debugger.execute_command` allows only HELP, CPU and PIC, so `SAVESTATE` is unreachable; record/replay | branch ready, PR to open (stacked on mouse) |
-| Start targets only once the DOS shell waits at its prompt | `session.start` counted the shell as ready before it had finished starting up; now and then MOUNT ran nested in the start-up and DOSBox-X aborted ("something is messing with the memory", about 1 start in 40). Probably also the cause of the occasional "Configured C drive mount did not become active" (the launcher still retries that) | branch ready, PR to open (on the video-capture branch) |
-| Headless debugger: no interrupts while stopped | A pending IRQ was taken while stopped and the machine resumed behind the agent's back, so the handler ran outside trace and step counts, depending on host timing | branch ready, PR to open (on the video-capture branch) |
-| Keep the VGA frame-rate time base in save states | It was left out, so after a load the vertical retraces moved by up to 0.1 ms depending on the session, which moved where pending interrupts were taken: replays from one state differed by a few instructions in about 1 process in 5 | branch ready, PR to open (on the video-capture branch) |
+| Register writes in the agent (`state.set_registers`) | gdb `set $reg`, `jump`, and skipping code while testing; all or nothing, protected-mode selectors loaded through their descriptors | in combined PR [dosbox-x#6959](https://github.com/joncampbell123/dosbox-x/pull/6959); used by `Target.set_registers`, the gdb adapter and `dos_set_registers` |
+| Scripted keyboard input (`input.keyboard`) | Reach program states without a person (phase 3) | in combined PR [dosbox-x#6959](https://github.com/joncampbell123/dosbox-x/pull/6959) |
+| Scripted mouse input (`input.mouse`) | The same for mouse-driven programs | in combined PR [dosbox-x#6959](https://github.com/joncampbell123/dosbox-x/pull/6959) |
+| Save state and load state as agent methods (`state.save`, `state.load`), RTC kept in save states | `debugger.execute_command` allows only HELP, CPU and PIC, so `SAVESTATE` is unreachable; record/replay | in combined PR [dosbox-x#6959](https://github.com/joncampbell123/dosbox-x/pull/6959) |
+| Start targets only once the DOS shell waits at its prompt | `session.start` counted the shell as ready before it had finished starting up; now and then MOUNT ran nested in the start-up and DOSBox-X aborted ("something is messing with the memory", about 1 start in 40). Probably also the cause of the occasional "Configured C drive mount did not become active" (the launcher still retries that) | in combined PR [dosbox-x#6959](https://github.com/joncampbell123/dosbox-x/pull/6959) |
+| Headless debugger: no interrupts while stopped | A pending IRQ was taken while stopped and the machine resumed behind the agent's back, so the handler ran outside trace and step counts, depending on host timing | in combined PR [dosbox-x#6959](https://github.com/joncampbell123/dosbox-x/pull/6959) |
+| Keep the VGA frame-rate time base in save states | It was left out, so after a load the vertical retraces moved by up to 0.1 ms depending on the session, which moved where pending interrupts were taken: replays from one state differed by a few instructions in about 1 process in 5 | in combined PR [dosbox-x#6959](https://github.com/joncampbell123/dosbox-x/pull/6959) |
 | Stepping into a BIOS callback | `execution.step` into INT 1Ah (a callback) times out and the agent stops answering | not started |
-| Interrupt breakpoints (`breakpoints.create` kind `interrupt`, optional AH/AL) | DOS and DPMI call logs: stop before `INT n` with the caller's registers, in any CPU mode | branch ready, PR to open (stacked on save state) |
+| Interrupt breakpoints (`breakpoints.create` kind `interrupt`, optional AH/AL) | DOS and DPMI call logs: stop before `INT n` with the caller's registers, in any CPU mode | in combined PR [dosbox-x#6959](https://github.com/joncampbell123/dosbox-x/pull/6959) |
 | Execution breakpoints by linear address | Today they need CS:offset, so the adapter assumes the CS base in protected mode | not started |
 | Read and access watchpoints | gdb `rwatch`/`awatch`; memory-change breakpoints only see value changes | not started |
 | Force or warn about the normal core when stepping | With the dynamic core one step runs a whole block in protected mode | not started |
-| Video state capture (`video.capture`: VGA registers, DAC palette, raw video memory) | Graphics comparison without going through save states (`screenshot`, `dos_screenshot`) | branch ready, PR to open (stacked on interrupt breakpoints) |
+| Video state capture (`video.capture`: VGA registers, DAC palette, raw video memory) | Graphics comparison without going through save states (`screenshot`, `dos_screenshot`) | in combined PR [dosbox-x#6959](https://github.com/joncampbell123/dosbox-x/pull/6959) |
 | Raise `_WIN32_WINNT` in `vs/config.h` for agent builds | The named-pipe transport calls `CancelIoEx` (Vista+) while the VS config targets XP, so `Agent Debug SDL2` fails to compile; `build_dosbox.ps1` force-includes a declaration of it (raising `_WIN32_WINNT` globally breaks `enet.h`) | not started |

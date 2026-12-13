@@ -75,7 +75,7 @@ Setup (Linux x86-64; needs git, Python 3.10+ and nasm):
 1. Clone https://github.com/OWNER/dbxxtender and work from that folder. It is plain Python with
    no packages to install: run it as `python3 -m dbxxtender ...`.
 2. Get a DOSBox-X build with the agent methods proposed upstream (keyboard and mouse input,
-   save states, interrupt breakpoints, screen capture):
+   save states, interrupt breakpoints, screen capture, register writes):
    - quickest: `python3 scripts/get_dosbox.py .dosbox-x-plus --variant plus` downloads a
      prebuilt one (it needs the runtime libraries listed at the top of that script);
    - or build it, about 12 minutes:
@@ -112,10 +112,12 @@ There are two builds to choose from:
 
 | Build | Command | What the agent can do with it |
 | --- | --- | --- |
-| Stock `-ai` release (pinned tag) | `scripts/build_dosbox.sh .dosbox-x` (Windows: `scripts\build_dosbox.ps1 -Dest .dosbox-x`) | Start, stop, step, breakpoints, watchpoints, memory and registers, snapshots and diffs, traces, sampling, state dumps, gdb/Ghidra |
-| Branch with the agent methods proposed upstream | `scripts/build_dosbox.sh .dosbox-x-plus claude/agent-register-writes https://github.com/OWNER/dosbox-x.git` (OWNER: this repository's owner, as in `INPUT_REPO` in `.github/workflows/ci.yml`) | All of the above, plus keyboard and mouse input, save/load state and record/replay, DOS and DPMI call logs, screen capture, and PMODE/W programs |
+| Stock `-ai` release (pinned tag) | `scripts/build_dosbox.sh .dosbox-x` (Windows: `scripts\build_dosbox.ps1 -Dest .dosbox-x`) | Start, stop, step, breakpoints, watchpoints, memory, register reads, snapshots and diffs, traces, sampling, state dumps, gdb/Ghidra |
+| Branch with the agent methods proposed upstream | `scripts/build_dosbox.sh .dosbox-x-plus claude/agent-register-writes https://github.com/OWNER/dosbox-x.git` (OWNER: this repository's owner, as in `INPUT_REPO` in `.github/workflows/ci.yml`) | All of the above, plus keyboard and mouse input, save/load state and record/replay, DOS and DPMI call logs, screen capture, register writes (gdb `set $reg`/`jump`), and PMODE/W programs |
 
-The second build is what CI tests the extra features against. It is built and tested on Linux only
+The extra agent methods are proposed upstream in one pull request,
+[dosbox-x#6959](https://github.com/joncampbell123/dosbox-x/pull/6959); once a DOSBox-X release
+includes them, the stock build will do everything. The second build is what CI tests the extra features against. It is built and tested on Linux only
 so far. On Windows, use the stock build until a DOSBox-X release includes these methods, or run
 the Linux build under WSL.
 

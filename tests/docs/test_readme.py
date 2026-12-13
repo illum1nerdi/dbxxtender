@@ -8,6 +8,7 @@ the README shows must be a real command, and the guide's build table must name t
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -37,6 +38,10 @@ def main() -> int:
     ref = re.search(r"INPUT_REF: (\S+)", ci)
     check("the guide names the branch CI builds", ref is not None and ref.group(1) in readme,
           ref.group(1) if ref else "no INPUT_REF")
+    version = re.search(r'__version__ = "([\d.]+)"', (REPO / "dbxxtender" / "__init__.py").read_text())
+    shown = subprocess.run([sys.executable, "-m", "dbxxtender", "--version"], cwd=REPO, capture_output=True, text=True)
+    check("--version prints the package version", version is not None and
+          shown.stdout.strip() == f"dbxxtender {version.group(1)}", shown.stdout + shown.stderr)
     print("RESULT:", "OK" if not failures else "FAILED " + ", ".join(failures))
     return 1 if failures else 0
 

@@ -140,13 +140,44 @@ class HeadlessDosbox:
             for attempt in range(4):
                 try:
                     return original(*args, **kwargs)
-                except Exception as error:  # noqa: BLE001 - only the mount failure is retried
+                except Exception as error:  # noqa: BLE001 - only the two known start failures are retried
+                    if self._died_during_start():
+                        return self._restart_and_start(error, *args, **kwargs)
                     if "did not become active" not in str(error) or attempt == 3:
                         raise
                     time.sleep(0.5)
             raise AssertionError("unreachable")
 
         self.client.start = start
+
+    def _died_during_start(self) -> bool:
+        process = self.process
+        if process is None:
+            return False
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            return False
+        return True
+
+    def _restart_and_start(self, error: Exception, *args: Any, **kwargs: Any) -> Any:
+        """Start a fresh DOSBox-X when the first session.start killed it, then start the program there.
+
+        Release builds before the agent fix in joncampbell123/dosbox-x#6959 now and then run the
+        agent's MOUNT of C: while the DOS shell is still starting up, and DOSBox-X aborts ("something
+        is messing with the memory"); the client sees a broken connection. A fresh process is
+        independent of the dead one, so starting again is safe. Two restarts at most."""
+        restarts = getattr(self, "_restarts", 0)
+        if restarts >= 2:
+            raise error
+        self._restarts = restarts + 1
+        self.close()
+        self.process = None
+        self.client = None
+        if not IS_WINDOWS:
+            (self.scratch / "agent.sock").unlink(missing_ok=True)
+        self.start()
+        return self.client.start(*args, **kwargs)
 
     def close(self) -> None:
         if self.client is not None:

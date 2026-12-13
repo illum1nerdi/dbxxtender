@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .gdbstub import GdbServer, listen
 from .launcher import HeadlessDosbox
 from . import snapshot
@@ -410,6 +411,7 @@ def cmd_replay(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dbxxtender")
+    parser.add_argument("--version", action="version", version=f"dbxxtender {__version__}")
     parser.add_argument("-v", "--verbose", action="store_true", help="log every GDB packet")
     sub = parser.add_subparsers(dest="command", required=True)
 
