@@ -37,7 +37,8 @@ def _int(value: Any) -> int:
 
 
 ADDRESS = {"type": ["integer", "string"],
-           "description": "address: integer, hex string like 0x1A2B, or a symbol name like main or main+0x10"}
+           "description": "address: integer, hex string like 0x1A2B, a symbol name like main or main+0x10, "
+                          "or for an NE program segN:OOOO, SSSS:OOOO or MODULE!segN:OOOO"}
 
 
 WATCHES = {
@@ -77,6 +78,13 @@ class DosDebugServer:
                            "objects, as Ghidra shows them (takes a few seconds longer)"},
                     "mz": {"type": "boolean", "description": "the program is a real-mode MZ executable: use "
                            "static addresses as Ghidra's MZ loader shows them (image at 1000:0000)"},
+                    "ne": {"type": "boolean", "description": "the program is a 16-bit NE executable under a "
+                           "286 DOS extender: run to its NE entry point and use Ghidra's NE addresses (flat "
+                           "selector<<16|offset, segment 1 at 1000:0000, segment 2 at 1008:0000); addresses may also be written segN:OOOO, "
+                           "SSSS:OOOO or MODULE!segN:OOOO for a DLL. Needs interrupt breakpoints in the build"},
+                    "ne_file": {"type": "string", "description": "with ne: the NE file in dir, when program is a "
+                                "loader that runs it (e.g. DPMILD16.EXE with the NE file as its argument); "
+                                "default: program"},
                     "symbols": {"type": "string", "description": "symbol file: '<hex address> <name> "
                                 "[size]' lines (ghidra_scripts/ExportSymbols.java writes these) or an "
                                 "Open Watcom .map for an LE program"},
@@ -237,13 +245,21 @@ class DosDebugServer:
         self.memsize_mb = int(a.get("memsize_mb", 16))
         program, arguments = a["program"], list(a.get("arguments", []))
         exe = Path(a["dir"]) / program
-        table = (symbolmod.load(a["symbols"], exe if a.get("le") or a.get("mz") else None)
-                 if a.get("symbols") else None)
+        ne_exe = Path(a["dir"]) / (a.get("ne_file") or program)
+        map_exe = ne_exe if a.get("ne") else (exe if a.get("le") or a.get("mz") else None)
+        table = symbolmod.load(a["symbols"], map_exe) if a.get("symbols") else None
 
         def make_box() -> HeadlessDosbox:
             return HeadlessDosbox(self.dosbox_tree, Path(a["dir"]), memsize_mb=self.memsize_mb)
 
-        if a.get("le"):
+        if a.get("ne"):
+            from .neload import run_to_entry as run_ne  # noqa: PLC0415
+
+            self.box = make_box().start()
+            stop = run_ne(self.box, program, arguments, ne_exe)
+            self.target = Target(self.box.client, stop.session.id, self.box.agent.MemoryAddress, 0,
+                                 object_map=stop.ne_map, symbols=table)
+        elif a.get("le"):
             from .leload import run_to_entry  # noqa: PLC0415
 
             self.box, stop = run_to_entry(make_box, program, arguments, str(exe),
@@ -265,6 +281,13 @@ class DosDebugServer:
         result: dict[str, Any] = {"stopped_at": "entry", "registers": self.target.registers()}
         if self.target.object_map:
             result["objects"] = [vars(p) for p in self.target.object_map.placements]
+        ne_map = self.target.object_map
+        if a.get("ne") and ne_map is not None:
+            selector_of = {(m, n): sel for sel, (m, n, _) in ne_map.selectors.items()}
+            result["segments"] = [{"module": module, "segment": p.object, "static": f"{p.static >> 16:04X}:0000",
+                                   "static_linear": p.static, "runtime": p.runtime, "size": p.size,
+                                   "selector": selector_of.get((module, p.object))}
+                                  for module, placements in ne_map.modules.items() for p in placements]
         if table is not None:
             result["symbols_loaded"] = len(table)
         return result

@@ -30,6 +30,7 @@ it; it drives a stock upstream build. What it adds:
 | Screen capture | The picture a program is showing (VGA text and graphics modes) as indexed pixels, palette and PNG | done; needs the agent's `video.capture` (proposed upstream) |
 | Call log | Every DOS (INT 21h) and DPMI (INT 31h) call with registers and results, in real and protected mode | done; needs the agent's interrupt breakpoints (proposed upstream) |
 | Register writes | gdb `set $reg`, `set $pc` and `jump`; MCP `dos_set_registers`; skip code or force a branch while testing | done; needs the agent's `state.set_registers` (proposed upstream) |
+| Program formats | 32-bit LE (DOS/4GW, DOS/32A, PMODE/W), 16-bit NE under 286 DOS extenders (with their DLLs), real-mode MZ: static addresses as Ghidra shows them | done; NE needs the agent's interrupt breakpoints (proposed upstream) |
 
 It is meant for any DOS program: typical uses are checking a decompilation or a ground-up rebuild
 against the original `.exe`, finding which code writes a piece of state, and capturing program state
@@ -183,6 +184,9 @@ What to pass to `dos_start`:
 - `le: true` for 32-bit LE programs (DOS/4GW, DOS/32A, PMODE/W). Addresses inside the program
   are then the static ones Ghidra shows, and the program stops at its LE entry point.
 - `mz: true` for real-mode `.EXE` files, for the same static addresses as Ghidra's MZ loader.
+- `ne: true` for 16-bit NE programs under a 286 DOS extender (and `ne_file` when `program` is a
+  loader that runs it). Addresses are Ghidra's NE addresses; `seg2:0010`, `1008:0010` and
+  `MYDLL!seg1:0004` work too.
 - `symbols` for a symbol file, so addresses can be names like `main+0x10`.
 
 Things an agent can then do by itself, with the tool that does it:
@@ -404,6 +408,44 @@ adapter reads the load segment at the entry point and speaks Ghidra's addresses:
 and the Ghidra test compares Ghidra's MZ import with live memory, relocated segments included. The
 same test file runs the LE program under a second extender, DOS/32A.
 
+#### 16-bit NE programs under a 286 DOS extender (`--ne`)
+
+Some protected-mode DOS programs are NE ("New Executable") files: an MZ stub, an `NE` header, many
+16-bit segments with relocations, and often DLLs of their own, run by a 286 DOS extender such as Phar
+Lap's 286|DOS-Extender, Borland's RTM or HX's DPMILD16. The extender gives every segment a selector
+(usually in the LDT) and patches the relocations to match.
+
+With `--ne [FILE]` (MCP: `ne: true`, `ne_file`) the adapter runs the program to its NE entry point
+and works out where each segment went: it stops at the loader's INT 21h calls (interrupt
+breakpoints), reads the descriptor tables (GDT and LDT bases from the DOSBox-X debugger's `CPU`
+command, the descriptors from memory), and matches every segment of the program and of the DLLs next
+to it against the code or data descriptors by its file bytes outside the relocation sites. Selectors
+are usually handed out in segment-table order; the test checks that for its program, but nothing
+relies on it. `FILE` (in `--dir`) is the NE program when `--program` is a loader that takes it as an
+argument, e.g. `--program DPMILD16.EXE --ne NE16.EXE NE16.EXE`; when the program's stub starts the
+extender itself, `--ne` alone will do.
+
+Addresses are the ones Ghidra's NE loader uses: it gives segment N the selector `0x1000 + 8*(N-1)`
+(segment 1 at `1000:0000`, segment 2 at `1008:0000`), and an address's flat value, which gdb, the
+symbol files from `ExportSymbols.java` and every number here use, is `selector << 16 | offset`
+(`1008:0005` is `0x10080005`). Anywhere an address is taken as text, `segN:OOOO`, Ghidra's
+`SSSS:OOOO` and `MODULE!segN:OOOO` (a DLL's segment, which stands for its runtime address, since
+Ghidra imports each DLL on its own at the same selectors) work too. In protected mode the program
+counter is computed through the selector's own base, so gdb, traces and `dos_registers`
+(`pc_segment`: `NE16!seg2:0005`) show static addresses in every segment, and breakpoints on a static
+address are set through that segment's selector. Open Watcom maps of NE programs (`NNNN:OOOO`,
+segment numbers) load as symbols.
+
+This needs the agent's interrupt breakpoints (proposed upstream; the `input` CI job builds them).
+`tests/ne/test_ne.py` runs `tests/programs/ne16.asm` and its DLL `nedll.asm` (built with nasm and
+Open Watcom's wlink) under HX's free DPMILD16 loader and HDPMI16 host (`scripts/get_hx.py`), and checks
+the map byte for byte: every byte outside relocation sites equals the file, and every site holds the
+selector or offset of the segment or DLL export it names. The parser and locator are also tested
+offline against a self-built descriptor table (`tests/ne/test_ne_offline.py`), and the Ghidra test
+checks that Ghidra's NE import puts every segment, function and byte where `dbxxtender.ne` does.
+Not handled yet: self-loading NE files (Windows' own loader scheme), and segments a loader brings in
+only on first use, which are mapped only if they are present when the program reaches its entry point.
+
 #### Symbols
 
 `--symbols FILE` (gdb), `symbols` (MCP `dos_start`) and `diff --symbols FILE` load names for
@@ -414,8 +456,9 @@ addresses. Two formats are read:
   length, other labels unsized. Headless:
   `analyzeHeadless <project dir> <project> -process <program> -noanalysis -scriptPath ghidra_scripts -postScript ExportSymbols.java out.sym`;
   in the GUI, run it from the Script Manager.
-* an Open Watcom linker map, for LE programs together with `--le` (the map gives object:offset), or
-  for real-mode programs with `--mz` (segment:offset).
+* an Open Watcom linker map, for LE programs together with `--le` (the map gives object:offset),
+  for NE programs with `--ne` (segment number:offset), or for real-mode programs with `--mz`
+  (segment:offset).
 
 Symbols use the same addresses as gdb: static ones inside LE objects with `--le`, linear
 otherwise. With symbols loaded, gdb's console shows where each `continue` stopped
@@ -698,6 +741,11 @@ test below on each push to main and each pull request, on both Ubuntu and Window
   MCP tools by name.
 - **Program types**: a real-mode large-model MZ program (Target API, gdb, a real-mode trace) and the LE
   program under DOS/32A.
+- **NE programs** (offline in every job; live in job `input`): `tests/programs/ne16.asm` and its DLL
+  `nedll.asm`, run under HX's DPMILD16; the segment map must agree with RAM byte for byte (relocation
+  sites included), breakpoints by `segN:OOOO`, symbol and `MODULE!segN:OOOO` must hit, and gdb `--ne`,
+  MCP `ne: true` and `dump --ne` must work. Offline: the parser on wlink's output and a hand-built NE
+  file, and the locator against a self-built LDT with decoys.
 - **Screen capture** (job `input`): `tests/programs/video.asm` draws known pictures in mode 13h, an
   unchained 256-colour mode, mode 12h and text mode; every pixel, the DAC palette, characters and
   attributes must match, through the API, the CLI and MCP. The renderer is also tested offline.
@@ -726,7 +774,9 @@ test below on each push to main and each pull request, on both Ubuntu and Window
   also tested offline in the other jobs.
 - **Ghidra**: headless Ghidra with the LE loader imports the same program; its layout and bytes must
   agree with the adapter, exported symbols must load, and MarkCoverage.java must mark a recorded
-  trace's functions; the MZ loader's import of the real-mode program must agree with live memory.
+  trace's functions; the MZ loader's import of the real-mode program must agree with live memory; the
+  NE loader's import of the NE program and its DLL must put segments, functions and bytes where
+  `dbxxtender.ne` does.
 
 ## Game data
 

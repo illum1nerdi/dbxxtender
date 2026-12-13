@@ -15,6 +15,11 @@ Real mode: Ghidra's MZ loader imports a 16-bit large-model program at 1000:0000;
 functions where the 16-bit linker map and `--mz` put them, and agree with live memory byte for
 byte, except at relocation sites, where Ghidra adds 0x1000 and DOS adds the real load segment.
 
+NE: Ghidra's NE loader imports the 16-bit NE test program and its DLL into its protected-mode
+address space (segment N at selector 0x1000 + 8*(N-1)); its segments, functions and bytes must be
+where dbxxtender.ne puts them, and ExportSymbols.java's flat addresses must be the ones dbxxtender
+uses. (The live NE checks need interrupt breakpoints: tests/ne/test_ne.py in the input job.)
+
 Coverage: the adapter records a trace (`dbxxtender trace --le`) and MarkCoverage.java, run in the
 same Ghidra pass, must report the functions the trace ran as covered and an uncalled one as not.
 """
@@ -135,6 +140,69 @@ def mz_checks(work: Path) -> None:
         check("Ghidra (MZ): a relocated segment was compared", relocated > 0, str(relocated))
 
 
+def ne_checks(work: Path) -> None:
+    """Ghidra's NE loader and dbxxtender.ne agree on where every segment, function and byte is."""
+    from build_ne import build as build_ne  # noqa: PLC0415
+    from dbxxtender import ne  # noqa: PLC0415
+
+    runtime = work / "ne"
+    exe, syms = build_ne(runtime)
+    headless = GHIDRA / "support" / ("analyzeHeadless.bat" if os.name == "nt" else "analyzeHeadless")
+    scripts = work / "ne-scripts"
+    scripts.mkdir()
+    for source in [Path(__file__).parent / "DumpLayout.java", REPO / "ghidra_scripts" / "ExportSymbols.java"]:
+        shutil.copy(source, scripts / source.name)
+    for path in (exe, runtime / "NEDLL.DLL"):
+        image = ne.parse(path)
+        addresses = [seg.static_base for seg in image.segments]
+        if not image.is_dll:
+            addresses.append(syms["marker"])
+        else:
+            addone = image.export("ADDONE")
+            addresses.append(image.static_address(addone.segment, addone.offset))
+        project = work / f"ghidra-{image.module_name}"
+        project.mkdir()
+        symbol_file = work / f"{image.module_name}.sym"
+        result = subprocess.run(
+            [str(headless), str(project), "ne", "-import", str(path), "-loader", "NeLoader",
+             "-scriptPath", str(scripts), "-postScript", "DumpLayout.java", *[f"{a:x}" for a in addresses],
+             "-postScript", "ExportSymbols.java", str(symbol_file), "-deleteProject"],
+            capture_output=True, text=True, timeout=900)
+        output = result.stdout + result.stderr
+        lines = "\n".join(line for line in output.splitlines() if "DBXX " in line)
+        print(lines or output[-3000:], flush=True)
+        name = image.module_name
+        blocks = re.findall(r"DBXX BLOCK \S+ ([0-9a-f]{4}):0000 \S+ true", lines)
+        starts = sorted(int(b, 16) for b in blocks)
+        check(f"Ghidra (NE {name}) gives each segment the selector dbxxtender.ne computes",
+              starts == [seg.static_segment for seg in image.segments],
+              f"{[hex(x) for x in starts]} vs {[hex(seg.static_segment) for seg in image.segments]}")
+        funcs = dict(re.findall(r"DBXX FUNC ([0-9a-f]+) (\S+)", lines))
+        wanted = [image.entry_static] if not image.is_dll else addresses[len(image.segments):]
+        if not image.is_dll:
+            wanted.append(syms["marker"])
+        for address in wanted:
+            check(f"Ghidra (NE {name}) finds a function at {address:#x}", funcs.get(f"{address:x}", "-") != "-")
+        ghidra_bytes = {int(a, 16): bytes.fromhex(h) for a, h in re.findall(r"DBXX BYTES ([0-9a-f]+) ([0-9a-f]{32})", lines)}
+        for seg in image.segments:
+            static = ghidra_bytes.get(seg.static_base)
+            if static is None:
+                check(f"Ghidra (NE {name}) bytes of seg{seg.number}", False)
+                continue
+            n = min(16, len(seg.data))
+            plain = all(static[i] == seg.data[i] for i in range(n) if not seg.fixup_mask[i])
+            # Ghidra relocates selector fixups to its own selector for the target segment.
+            selectors_ok = all(struct.unpack_from("<H", static, site)[0] == image.segment(r.target[0]).static_segment
+                               for r in seg.relocations if r.source == 2 and r.kind == ne.TARGET_INTERNAL
+                               and r.target[0] != "entry" for site in r.offsets if site + 2 <= n)
+            check(f"Ghidra (NE {name}) seg{seg.number} bytes equal the file; selector fixups name Ghidra's selectors",
+                  plain and selectors_ok, f"ghidra {static.hex()} / file {seg.data[:16].hex()}")
+        exported = symbols.load(symbol_file) if symbol_file.exists() else symbols.SymbolTable()
+        check(f"ExportSymbols.java (NE {name}) writes flat selector:offset addresses dbxxtender uses",
+              len(exported) > 0 and exported.describe(image.entry_static if not image.is_dll else wanted[0]) is not None,
+              str(len(exported)))
+
+
 def run_gdb(runtime: Path, work: Path, addresses: list[int]) -> tuple[str, le.ObjectMap]:
     proc = subprocess.Popen(
         [sys.executable, "-m", "dbxxtender", "gdb", "--dosbox-tree", str(TREE), "--dir", str(runtime),
@@ -241,6 +309,7 @@ def main() -> int:
           re.search(r"DBXX COVERAGE [1-9]\d* of \d+ functions", ghidra) is not None)
 
     mz_checks(work)
+    ne_checks(work)
 
     gdb_out, object_map = run_gdb(runtime, work, addresses)
     check("adapter reports the object map", len(object_map.placements) == len(image.objects))

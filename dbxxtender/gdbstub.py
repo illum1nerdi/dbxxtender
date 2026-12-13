@@ -14,6 +14,8 @@ address space:
   objects are the STATIC addresses its object table records, which is where Ghidra and other
   static tools place them; the server translates to and from the runtime addresses the DOS
   extender chose, object by object. Addresses outside the objects stay linear;
+* with an NE segment map (dbxxtender.ne.NeMap), eip in protected mode is computed through the
+  base of CS's own selector, and breakpoints go through the selector of the segment they fall in;
 * write watchpoints (`Z2`) become one agent memory-change breakpoint per byte. They fire when a
   byte's VALUE changes, so a write of the same value is not reported.
 
@@ -132,10 +134,13 @@ class GdbServer:
     def _registers(self) -> Any:
         return self.client.get_registers(self.session_id)
 
-    def _cs_base(self, regs: Any) -> int:
+    def _cs_base(self, regs: Any, cs: int | None = None) -> int:
+        cs = _hex(regs.segments["cs"]) if cs is None else cs
         if regs.cpu_mode == "protected":
-            return self.pm_cs_base
-        return _hex(regs.segments["cs"]) * 16
+            # A segmented program's map (NE) knows each selector's base; flat programs use pm_cs_base.
+            base = self.object_map.cs_base(cs) if self.object_map is not None else None
+            return self.pm_cs_base if base is None else base
+        return cs * 16
 
     def _linear_pc(self, regs: Any) -> int:
         return (self._cs_base(regs) + _hex(regs.instruction_pointer)) & 0xFFFFFFFF
@@ -165,7 +170,10 @@ class GdbServer:
         regs = self._registers()
         cs = _hex(regs.segments["cs"])
         if regs.cpu_mode == "protected":
-            return cs, (address - self.pm_cs_base) & 0xFFFFFFFF
+            known = self.object_map.selector_for(address) if self.object_map is not None else None
+            if known is not None:
+                return known
+            return cs, (address - self._cs_base(regs)) & 0xFFFFFFFF
         offset = address - cs * 16
         if 0 <= offset <= 0xFFFF:
             return cs, offset
@@ -184,7 +192,8 @@ class GdbServer:
             if "eip" in writes:
                 regs = self._registers()
                 cs = writes.get("cs", _hex(regs.segments["cs"]))
-                writes["eip"] = eip_for_linear(self._runtime(writes["eip"]), regs.cpu_mode, cs, self.pm_cs_base)
+                writes["eip"] = eip_for_linear(self._runtime(writes["eip"]), regs.cpu_mode, cs,
+                                               self._cs_base(regs, cs))
             self.client.call("state.set_registers", {"session_id": self.session_id, "registers": writes})
         except Exception as error:  # noqa: BLE001 - no register writes in this build, or a refused selector
             log.debug("register write %s failed: %s", changes, error)

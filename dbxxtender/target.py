@@ -67,7 +67,12 @@ class Target:
         return self.object_map.to_static(address) if self.object_map else address
 
     def resolve(self, address: Any) -> int:
-        """An integer, hex string or (with symbols loaded) symbol name to a static address."""
+        """An integer, hex string, an address in the object map's own syntax (NE `segN:OOOO`) or
+        (with symbols loaded) symbol name to a static address."""
+        if isinstance(address, str) and self.object_map is not None:
+            parsed = self.object_map.parse_address(address)
+            if parsed is not None:
+                return parsed
         if self.symbols is not None:
             return self.symbols.resolve(address)
         if isinstance(address, int) and not isinstance(address, bool):
@@ -79,10 +84,18 @@ class Target:
 
     # ---- state ---------------------------------------------------------------------------
 
+    def code_base(self, cs: int, cpu_mode: str) -> int:
+        """Linear base of code segment `cs`: CS*16 in real and V86 mode; in protected mode the
+        selector's base when the object map knows it (NE programs), else `pm_cs_base`."""
+        if cpu_mode != "protected":
+            return cs * 16
+        base = self.object_map.cs_base(cs) if self.object_map is not None else None
+        return self.pm_cs_base if base is None else base
+
     def registers(self) -> dict[str, Any]:
         regs = self.client.get_registers(self.session_id)
         cs = as_int(regs.segments["cs"])
-        base = self.pm_cs_base if regs.cpu_mode == "protected" else cs * 16
+        base = self.code_base(cs, regs.cpu_mode)
         values = {name: as_int(v) for name, v in {**regs.general, **regs.segments}.items()}
         values["eip"] = as_int(regs.instruction_pointer)
         values["eflags"] = as_int(regs.flags)
@@ -91,6 +104,9 @@ class Target:
         symbol = self.name(values["pc"])
         if symbol:
             values["pc_symbol"] = symbol
+        where = self.object_map.describe_address(values["pc_linear"]) if self.object_map is not None else None
+        if where:
+            values["pc_segment"] = where
         values["cpu_mode"] = regs.cpu_mode
         return values
 
@@ -147,8 +163,9 @@ class Target:
             if pc is not None:
                 if "eip" in writes:
                     raise ValueError("give pc or eip/ip, not both")
-                writes["eip"] = eip_for_linear(self.runtime(self.resolve(pc)), current["cpu_mode"],
-                                               writes.get("cs", current["cs"]), self.pm_cs_base)
+                new_cs = writes.get("cs", current["cs"])
+                writes["eip"] = eip_for_linear(self.runtime(self.resolve(pc)), current["cpu_mode"], new_cs,
+                                               self.code_base(new_cs, current["cpu_mode"]))
         self.client.call("state.set_registers", {"session_id": self.session_id, "registers": writes})
         return self.registers()
 
@@ -156,7 +173,10 @@ class Target:
         regs = self.client.get_registers(self.session_id)
         cs = as_int(regs.segments["cs"])
         if regs.cpu_mode == "protected":
-            return cs, (address - self.pm_cs_base) & 0xFFFFFFFF
+            known = self.object_map.selector_for(address) if self.object_map is not None else None
+            if known is not None:
+                return known
+            return cs, (address - self.code_base(cs, regs.cpu_mode)) & 0xFFFFFFFF
         offset = address - cs * 16
         if 0 <= offset <= 0xFFFF:
             return cs, offset

@@ -22,10 +22,32 @@ import json
 import logging
 import sys
 from pathlib import Path
+from typing import Any
 
 from .gdbstub import GdbServer, listen
 from .launcher import HeadlessDosbox
 from . import snapshot
+
+
+def _ne_path(args: argparse.Namespace) -> Path | None:
+    """The NE file given with --ne (default: the program itself), or None without --ne."""
+    if getattr(args, "ne", None) is None:
+        return None
+    return Path(args.dir) / args.ne if args.ne else Path(args.dir) / args.program
+
+
+def _start_ne(make_box: "Any", args: argparse.Namespace, ne_path: Path) -> tuple[HeadlessDosbox, "Any"]:
+    from .neload import run_to_entry  # noqa: PLC0415
+
+    box = make_box().start()
+    try:
+        stop = run_to_entry(box, args.program, args.arguments, ne_path)
+    except BaseException:
+        box.close()
+        raise
+    for line in stop.ne_map.describe().splitlines():
+        print(f"dbxxtender: {line}", flush=True)
+    return box, stop
 
 
 def cmd_gdb(args: argparse.Namespace) -> int:
@@ -39,6 +61,8 @@ def cmd_gdb(args: argparse.Namespace) -> int:
         le_for_map = (Path(args.le) if args.le else Path(args.dir) / args.program) if args.le is not None else None
         if args.mz:
             le_for_map = Path(args.dir) / args.program
+        if args.ne is not None:
+            le_for_map = _ne_path(args)
         table = symbols.load(args.symbols, le_for_map)
         print(f"dbxxtender: {len(table)} symbols from {args.symbols}", flush=True)
     pm_cs_base, object_map = args.pm_cs_base, None
@@ -58,6 +82,9 @@ def cmd_gdb(args: argparse.Namespace) -> int:
         session, object_map = mz.start(box, args.program, args.arguments, Path(args.dir) / args.program)
         for line in object_map.describe().splitlines():
             print(f"dbxxtender: {line}", flush=True)
+    elif args.ne is not None:
+        box, stop = _start_ne(make_box, args, _ne_path(args))
+        session, object_map = stop.session, stop.ne_map
     else:
         box = make_box().start()
         session = box.client.start(args.program, args.arguments)
@@ -113,7 +140,12 @@ def _start_target(args: argparse.Namespace) -> tuple[HeadlessDosbox, "Target"]:
     if args.symbols:
         from . import symbols  # noqa: PLC0415
 
-        table = symbols.load(args.symbols, exe if (args.le or args.mz) else None)
+        map_exe = _ne_path(args) if args.ne is not None else (exe if (args.le or args.mz) else None)
+        table = symbols.load(args.symbols, map_exe)
+    if args.ne is not None:
+        box, stop = _start_ne(make_box, args, _ne_path(args))
+        return box, Target(box.client, stop.session.id, box.agent.MemoryAddress, 0, object_map=stop.ne_map,
+                           symbols=table)
     if args.mz:
         from . import mz  # noqa: PLC0415
 
@@ -397,6 +429,11 @@ def main(argv: list[str] | None = None) -> int:
     gdb.add_argument("--mz", action="store_true",
                      help="the program is a real-mode MZ executable: speak static addresses as Ghidra's MZ "
                           "loader shows them (image at 1000:0000)")
+    gdb.add_argument("--ne", nargs="?", const="", default=None, metavar="FILE",
+                     help="the program is (or, when FILE is given, starts) a 16-bit NE executable under a 286 "
+                          "DOS extender: run to its NE entry point and speak static addresses as Ghidra's NE "
+                          "loader shows them (flat selector<<16|offset: segment 1 at 1000:0000 = 0x10000000). FILE (in --dir) defaults to the program; "
+                          "give it when --program is a loader such as DPMILD16.EXE")
     gdb.add_argument("--symbols", metavar="FILE",
                      help="symbol file ('<hex address> <name> [size]' lines, e.g. from "
                           "ghidra_scripts/ExportSymbols.java, or an Open Watcom .map with --le): "
@@ -429,6 +466,10 @@ def main(argv: list[str] | None = None) -> int:
                        "use static addresses")
         p.add_argument("--mz", action="store_true", help="real-mode MZ executable: use static addresses as "
                        "Ghidra's MZ loader shows them (image at 1000:0000)")
+        p.add_argument("--ne", nargs="?", const="", default=None, metavar="FILE",
+                       help="16-bit NE executable under a 286 DOS extender: start at its NE entry point and use "
+                       "Ghidra's NE addresses (also segN:OOOO, SSSS:OOOO, MODULE!segN:OOOO). FILE (in --dir) "
+                       "defaults to the program; give it when --program is a loader such as DPMILD16.EXE")
         p.add_argument("--symbols", metavar="FILE", help="symbol file: names in addresses and output")
         p.add_argument("--pm-cs-base", type=lambda v: int(v, 0), default=0,
                        help="linear base of the protected-mode code segment (default 0)")

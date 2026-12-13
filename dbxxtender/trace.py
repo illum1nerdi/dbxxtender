@@ -143,6 +143,10 @@ class _Bases:
         if selector in self.known:
             return self.known[selector]
         t = self.target
+        mapped = t.object_map.cs_base(selector) if getattr(t, "object_map", None) is not None else None
+        if mapped is not None:      # a segmented program's map (NE) knows its selectors
+            self.known[selector] = mapped
+            return mapped
         try:
             through = t.client.read_memory(t.session_id, t.memory_address.segmented(selector, offset), 8).data
         except Exception:  # noqa: BLE001 - not a valid selector now: a real-mode segment

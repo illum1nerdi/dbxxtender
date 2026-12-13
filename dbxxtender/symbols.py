@@ -18,6 +18,7 @@ import bisect
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -142,15 +143,37 @@ def parse_watcom_map16(text: str, base: int) -> list[Symbol]:
     return symbols
 
 
+def parse_watcom_map_ne(text: str, image: Any) -> list[Symbol]:
+    """Symbols from an Open Watcom map of an NE program (`NNNN:OOOO name`, NNNN = segment number),
+    at Ghidra's static addresses for that segment (dbxxtender.ne.NeFile.static_address)."""
+    symbols = []
+    in_memory_map = False
+    for line in text.splitlines():
+        if "Memory Map" in line:
+            in_memory_map = True
+            continue
+        if not in_memory_map:
+            continue
+        match = re.match(r"([0-9a-fA-F]{4}):([0-9a-fA-F]{4})[ +*]+(\S+)\s*$", line)
+        if match and 1 <= int(match.group(1), 16) <= len(image.segments):
+            symbols.append(Symbol(image.static_address(int(match.group(1), 16), int(match.group(2), 16)),
+                                  match.group(3)))
+    return symbols
+
+
 def load(path: str | Path, exe_path: str | Path | None = None) -> SymbolTable:
-    """A plain symbol file, or an Open Watcom map of `exe_path` (an LE or a real-mode MZ program;
+    """A plain symbol file, or an Open Watcom map of `exe_path` (an LE, NE or real-mode MZ program;
     the executable gives the object bases)."""
     text = Path(path).read_text(errors="replace")
     if "Open Watcom Linker" in text[:2000] or re.search(r"^[0-9a-fA-F]{4}:[0-9a-fA-F]{4,8}[ +*]", text, re.M):
         if exe_path is None:
             raise ValueError(f"{path} is a Watcom map: the executable is needed for its object bases")
-        from . import le  # noqa: PLC0415
+        from . import le, ne  # noqa: PLC0415
 
+        try:
+            return SymbolTable(parse_watcom_map_ne(text, ne.parse(exe_path)))
+        except ValueError:
+            pass
         try:
             bases = [obj.base for obj in le.parse(exe_path).objects]
         except ValueError:
