@@ -184,6 +184,24 @@ class ObjectMap:
                 return address - p.delta
         return address
 
+    # Segmented protected-mode programs (dbxxtender.ne.NeMap) override these four; a flat LE or MZ
+    # map knows no selectors and no address syntax of its own.
+    def cs_base(self, selector: int) -> int | None:
+        """Linear base of a protected-mode selector, when the map knows it."""
+        return None
+
+    def selector_for(self, linear: int) -> tuple[int, int] | None:
+        """(selector, offset) that reaches a runtime address, when the map knows one."""
+        return None
+
+    def parse_address(self, text: str) -> int | None:
+        """An address in the map's own syntax (NE: `segN:OOOO`), or None."""
+        return None
+
+    def describe_address(self, linear: int) -> str | None:
+        """A runtime address in the map's own syntax, or None."""
+        return None
+
     def describe(self) -> str:
         return "\n".join(f"object {p.object}: static {p.static:#010x} size {p.size:#x} -> "
                          f"runtime {p.runtime:#010x} (delta {p.delta:+#x})" for p in self.placements)

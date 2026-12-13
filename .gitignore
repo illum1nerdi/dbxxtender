@@ -8,3 +8,7 @@ __pycache__/
 LOGCPU.TXT
 .watcom/
 .ghidra/
+.dosbox-x-*/
+.hx/
+*.DLL
+*.dll
