@@ -48,6 +48,13 @@ Emulator-side needs become upstream PRs to `joncampbell123/dosbox-x` branch `mai
 - `dbxxtender/mz.py`: real-mode MZ programs as a one-object map (static image at 0x10000 = Ghidra's MZ
   loader; Watcom 16-bit maps are `SSSS:OOOO`); `--mz` in the CLI, `mz: true` in MCP. `python3 tests/formats/test_formats.py
   <tree>` covers MZ and DOS/32A. Open Watcom's `lib286/` is needed for the 16-bit program.
+- `dbxxtender/ne.py`: 16-bit NE programs and DLLs (parser, relocation masks, Ghidra's NE addresses: segment N
+  at selector 0x1000+8*(N-1), flat value selector<<16|offset; `segN:OOOO`, `SSSS:OOOO`, `MODULE!segN:OOOO`),
+  NeMap (per-selector bases; Target/gdb compute protected-mode PCs through it), descriptor tables from the
+  debugger's `CPU` command. `dbxxtender/neload.py` runs to the NE entry point on INT 21h interrupt
+  breakpoints (needs the `input` build). `--ne [FILE]` in the CLI, `ne`/`ne_file` in MCP.
+  `python3 tests/ne/test_ne_offline.py` (nasm + Watcom, no emulator), `python3 tests/ne/test_ne.py <tree>`
+  (`input` job; HX's free DPMILD16/HDPMI16 from `scripts/get_hx.py`, never committed).
 - `dbxxtender/keys.py`: key specs to events for the agent's `input.keyboard` (not in a DOSBox-X release yet;
   CI job `input` builds the branch from the owner's dosbox-x fork); `--keys` in the CLI, `dos_keys` in MCP,
   `Target.send_keys`. `dbxxtender/mouse.py`: the same for `input.mouse` (`--mouse`, `dos_mouse`,

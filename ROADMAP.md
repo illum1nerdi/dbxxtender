@@ -33,6 +33,8 @@ requests to `joncampbell123/dosbox-x` branch `main-ai` so dbxxtender keeps runni
 | DOS and DPMI call log (`calls`, `dos_calls`): caller, registers, function names and results, real and protected mode, on agent interrupt breakpoints (proposed upstream) | PR #16 |
 | Record and replay: `record`/`replay` (state + input + fixed cycles + instruction count, checked by registers and RAM), `dos_save_state`/`dos_load_state`, on the agent's `state.save`/`state.load` (proposed upstream) | PR #15 |
 | Guide for using DOSBox-X with any MCP-capable AI agent; prebuilt Linux DOSBox-X archives for unattended machines (`scripts/get_dosbox.py`, `dosbox-build` workflow) | PR #19 |
+| Register writes: gdb `set $reg`/`jump`, MCP `dos_set_registers`, `Target.set_registers` (agent `state.set_registers`, proposed upstream) | PR #20 |
+| 16-bit NE programs under 286 DOS extenders (`--ne`, `ne: true`): NE parser with DLLs, Ghidra's NE addresses, segment map from the LDT/GDT, run to entry on interrupt breakpoints; tested under HX's DPMILD16 | this PR |
 
 ## Phase 1: observe the original program
 
@@ -83,7 +85,10 @@ Snapshots, diffs and the MCP server are done (see above).
    checked against Ghidra's MZ loader), and the LE program under DOS/4GW, DOS/32A and PMODE/W. PMODE/W
    places the program at a different address on each run, so it needs the single-instance entry run
    (`leload.single_run`: stop at the extender's file close with an interrupt breakpoint, which needs
-   the upstream interrupt breakpoints). Not yet: CauseWay's own format.
+   the upstream interrupt breakpoints). 16-bit NE programs under 286 DOS extenders (`--ne`), with
+   their DLLs: done, tested under HX's DPMILD16 (a free NE loader); Phar Lap's 286|DOS-Extender and
+   Borland's RTM are commercial, so CI cannot run them, but they load NE files the same way
+   (selectors in the LDT). Not yet: CauseWay's own format, self-loading NE files.
 9. **Windows support**: done (see above).
 
 ## Upstream pull requests to DOSBox-X `main-ai`

@@ -14,6 +14,8 @@ address space:
   objects are the STATIC addresses its object table records, which is where Ghidra and other
   static tools place them; the server translates to and from the runtime addresses the DOS
   extender chose, object by object. Addresses outside the objects stay linear;
+* with an NE segment map (dbxxtender.ne.NeMap), eip in protected mode is computed through the
+  base of CS's own selector, and breakpoints go through the selector of the segment they fall in;
 * write watchpoints (`Z2`) become one agent memory-change breakpoint per byte. They fire when a
   byte's VALUE changes, so a write of the same value is not reported.
 
