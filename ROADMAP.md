@@ -34,7 +34,7 @@ requests to `joncampbell123/dosbox-x` branch `main-ai` so dbxxtender keeps runni
 | Record and replay: `record`/`replay` (state + input + fixed cycles + instruction count, checked by registers and RAM), `dos_save_state`/`dos_load_state`, on the agent's `state.save`/`state.load` (proposed upstream) | PR #15 |
 | Guide for using DOSBox-X with any MCP-capable AI agent; prebuilt Linux DOSBox-X archives for unattended machines (`scripts/get_dosbox.py`, `dosbox-build` workflow) | PR #19 |
 | Register writes: gdb `set $reg`/`jump`, MCP `dos_set_registers`, `Target.set_registers` (agent `state.set_registers`, proposed upstream) | PR #20 |
-| 16-bit NE programs under 286 DOS extenders (`--ne`, `ne: true`): NE parser with DLLs, Ghidra's NE addresses, segment map from the LDT/GDT, run to entry on interrupt breakpoints; tested under HX's DPMILD16 | this PR |
+| 16-bit NE programs under 286 DOS extenders (`--ne`, `ne: true`): NE parser with DLLs, Ghidra's NE addresses, segment map from the LDT/GDT, run to entry on interrupt breakpoints; tested under HX's DPMILD16 | PR #21 |
 
 ## Phase 1: observe the original program
 
