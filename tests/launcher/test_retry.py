@@ -4,7 +4,9 @@
 """
 from __future__ import annotations
 
+import subprocess
 import sys
+import tempfile
 import types
 from pathlib import Path
 
@@ -60,6 +62,63 @@ def main() -> int:
     except RuntimeError:
         pass
     check("other errors are not retried", other == ["A.COM"])
+
+    # DOSBox-X dies during the first session.start (release builds before the agent's shell-ready fix):
+    # the launcher starts a fresh process and starts the program there, at most twice.
+    class Dead:
+        def wait(self, timeout=None):
+            return 134
+
+        def poll(self):
+            return 134
+
+    class Alive:
+        def wait(self, timeout=None):
+            raise subprocess.TimeoutExpired("dosbox-x", timeout)
+
+        def poll(self):
+            return None
+
+    def crashing_box(crashes: int) -> tuple[HeadlessDosbox, list[str]]:
+        log: list[str] = []
+        box = HeadlessDosbox.__new__(HeadlessDosbox)
+        box.scratch = Path(tempfile.mkdtemp(prefix="dbxx-retry-"))
+
+        def fake_start() -> HeadlessDosbox:
+            log.append("restart")
+            box.process = Dead() if log.count("restart") < crashes else Alive()
+
+            def start(program: str) -> str:
+                log.append(program)
+                if isinstance(box.process, Dead):
+                    raise BrokenPipeError("Broken pipe")
+                return "session"
+
+            box.client = types.SimpleNamespace(start=start, close=lambda: None)
+            box._retry_start()
+            return box
+
+        box.start = fake_start
+        box.process = Dead()
+
+        def first(program: str) -> str:
+            log.append(program)
+            raise BrokenPipeError("Broken pipe")
+
+        box.client = types.SimpleNamespace(start=first, close=lambda: None)
+        box._retry_start()
+        return box, log
+
+    box, log = crashing_box(1)
+    check("a DOSBox-X that dies during start is restarted and the program started there",
+          box.client.start("A.COM") == "session" and log == ["A.COM", "restart", "A.COM"])
+    box, log = crashing_box(5)
+    try:
+        box.client.start("A.COM")
+        gave_up = False
+    except BrokenPipeError:
+        gave_up = True
+    check("restarts stop after two", gave_up and log.count("restart") == 2)
     print("RESULT:", "OK" if not failures else "FAILED " + ", ".join(failures))
     return 1 if failures else 0
 
